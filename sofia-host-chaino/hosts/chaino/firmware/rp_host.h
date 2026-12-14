@@ -1,0 +1,29 @@
+/* Sofia 'chaino' host module registration and lifecycle hooks. */
+#ifndef RP_HOST_H
+#define RP_HOST_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include "sofia.h"
+
+/* Optional: configure firmware version string reported by Chaino.getVersion() on local board. */
+void rp_host_set_fw_version(const char *ver);
+
+/* Reset per-VM host state (local hardware FIRST, then active remote I2C sessions via
+   stop-immune cleanup RPC). Safe to call before registering chaino and after sf_close().
+   Returns number of remote nodes that failed to acknowledge SESSION_END (0 = all clean);
+   if warn_buf != NULL and failures > 0, writes a human-readable warning string into warn_buf. */
+int rp_host_reset_ex(char *warn_buf, size_t warn_cap);
+void rp_host_reset(void);
+
+/* Register 'chaino' module and its classes (Chaino, Hana, Pin, Adc, Pwm, Neopixel, Tone) on S. */
+int rp_host_register(sf_State *S);
+
+/* Compute the host API hash from a hostlist text (matching sofia-script/2-c sf_hostapihash). */
+uint32_t rp_host_compute_hash_from_list(const char *hostlist, size_t len);
+
+/* Cache hostlist string + host_api_hash into static buffers once at boot using the given allocator. */
+int rp_host_build_hostlist_cache(sf_Alloc alloc, void *ud,
+                                 char *out_buf, size_t buf_cap, size_t *out_len, uint32_t *out_hash);
+
+#endif

@@ -1,0 +1,17 @@
+-- Chaino 예제 07: I2C 체인으로 슬레이브 보드(0x41) 제어하기
+import chaino as ch
+
+let master = ch.Hana()
+print("Master:", master.who(), "scan:", ch.scan())
+
+-- M/S 스위치를 S로 설정한 슬레이브 보드(주소 0x41)에 연결
+let slave = ch.Hana(0x41)
+print("Slave:", slave.who(), "addr:", slave.getAddr())
+
+let rled = slave.Pin(15, ch.OUT)
+rled.write(true)
+ch.sleep(200)
+rled.toggle()
+rled.close()
+slave.close()
+print("chain done")

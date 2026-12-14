@@ -1,0 +1,10 @@
+{
+  "id": "chaino",
+  "name": "Chaino",
+  "version": "0.3.1",
+  "description": "Chaino RP2040 보드 호스트: Chaino/Hana 클래스, Pin/Adc/Pwm/Neopixel/Tone 및 I2C 체인(마스터·슬레이브)을 제어한다",
+  "main": "ide/app/chaino-plugin.js",
+  "export": "createChainoPlugin",
+  "hosts": [{ "id": "chaino", "label": "Chaino 보드" }],
+  "libs": []
+}

@@ -1,0 +1,1519 @@
+{
+ "modules": {
+  "str": {
+   "functions": {
+    "slice": {
+     "params": [
+      {
+       "name": "i",
+       "optional": false
+      },
+      {
+       "name": "j",
+       "optional": true
+      }
+     ],
+     "rest": false,
+     "doc": "i 이상 j 미만 (j 생략: 끝까지). i, j가 len(s)보다 크면 len(s)로 자른다. i ≥ j면 ''. 음수는 오류",
+     "returns": "str"
+    },
+    "upper": {
+     "params": [],
+     "rest": false,
+     "doc": "영문 대소문자. a~z, A~Z만 바꾸고 다른 글자(한글 등)는 그대로 둔다",
+     "returns": "str"
+    },
+    "lower": {
+     "params": [],
+     "rest": false,
+     "doc": "영문 대소문자. a~z, A~Z만 바꾸고 다른 글자(한글 등)는 그대로 둔다",
+     "returns": "str"
+    },
+    "trim": {
+     "params": [],
+     "rest": false,
+     "doc": "앞뒤 공백 없애기",
+     "returns": "str"
+    },
+    "rep": {
+     "params": [
+      {
+       "name": "n",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "n번 반복: '*':rep(3) → '*'. n이 0 이하면 ''",
+     "returns": "str"
+    },
+    "split": {
+     "params": [
+      {
+       "name": "sep",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "sep(글자 그대로)으로 나누기: 'a,b,,c':split(',') → {'a', 'b', '', 'c'}. 빈 문자열은 {''}. sep이 ''이면 오류(글자마다는 for ch in s)",
+     "returns": "list"
+    },
+    "contains": {
+     "params": [
+      {
+       "name": "part",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "part(글자 그대로)가 들어 있는가. part가 ''이면 true",
+     "returns": "bool"
+    },
+    "startsWith": {
+     "params": [
+      {
+       "name": "part",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "part(글자 그대로)로 시작하는가, 끝나는가. part가 s보다 길면 false, ''이면 true",
+     "returns": "bool"
+    },
+    "endsWith": {
+     "params": [
+      {
+       "name": "part",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "part(글자 그대로)로 시작하는가, 끝나는가. part가 s보다 길면 false, ''이면 true",
+     "returns": "bool"
+    },
+    "indexOf": {
+     "params": [
+      {
+       "name": "part",
+       "optional": false
+      },
+      {
+       "name": "init",
+       "optional": true
+      }
+     ],
+     "rest": false,
+     "doc": "part(글자 그대로)가 처음 나오는 위치. init부터 찾는다(기본 0). part가 ''이면 init(len(s)보다 크면 len(s)). 리스트의 indexOf와 같은 이름, 같은 규칙",
+     "returns": "num"
+    },
+    "match": {
+     "params": [
+      {
+       "name": "pat",
+       "optional": false
+      },
+      {
+       "name": "init",
+       "optional": true
+      }
+     ],
+     "rest": false,
+     "doc": "패턴이 맞는 부분. 캡처가 있으면 캡처들(여러 값), 없으면 맞는 부분 전체",
+     "returns": null
+    },
+    "matchAll": {
+     "params": [
+      {
+       "name": "pat",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "패턴이 맞는 부분 모두. 언제나 맞은 문자열 전체의 리스트다(캡처가 있어도 같다). 캡처가 필요하면 결과를 돌며 m:match(pat)",
+     "returns": "list"
+    },
+    "replace": {
+     "params": [
+      {
+       "name": "old",
+       "optional": false
+      },
+      {
+       "name": "new",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "old(글자 그대로)를 모두 new(글자 그대로)로 바꾼다: 'a.b.c':replace('.', '/') → 'a/b/c'. old가 ''이면 오류",
+     "returns": "str"
+    },
+    "gsub": {
+     "params": [
+      {
+       "name": "pat",
+       "optional": false
+      },
+      {
+       "name": "repl",
+       "optional": false
+      },
+      {
+       "name": "n",
+       "optional": true
+      }
+     ],
+     "rest": false,
+     "doc": "패턴으로 바꾸기. repl: 문자열(%1 캡처 참조) 또는 함수(맞은 부분이나 캡처를 받아 문자열을 돌려준다)",
+     "returns": "str"
+    },
+    "format": {
+     "params": [],
+     "rest": true,
+     "doc": "형식 맞추기 (3.2)",
+     "returns": "str"
+    },
+    "code": {
+     "params": [],
+     "rest": false,
+     "doc": "첫 글자의 코드 포인트: '가':code() → 44032. i번째 글자는 s[i]:code(). 빈 문자열은 오류",
+     "returns": "num"
+    },
+    "fromCode": {
+     "params": [],
+     "rest": true,
+     "doc": "코드 포인트들로 문자열: str.fromCode(44032, 65) → '가A'. 값을 첫 인자로 받지 않으므로 모듈 형태로 부른다. 코드 포인트는 0~0x10FFFF의 정수이고 서로게이트(0xD800~0xDFFF)는 안 된다: argument 1 of str.fromCode must be a code point from 0 to 0x10FFFF, except 0xD800 to 0xDFFF (got 55296). 인자가 없으면 ''이다",
+     "returns": "str"
+    }
+   },
+   "constants": {},
+   "classes": {},
+   "preloaded": true
+  },
+  "list": {
+   "functions": {
+    "push": {
+     "params": [
+      {
+       "name": "v",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "끝에 넣기",
+     "returns": null
+    },
+    "pop": {
+     "params": [],
+     "rest": false,
+     "doc": "끝에서 빼기. 비었으면 오류",
+     "returns": null
+    },
+    "insert": {
+     "params": [
+      {
+       "name": "i",
+       "optional": false
+      },
+      {
+       "name": "v",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "i번째에 넣기. 뒤가 밀린다 (0 ≤ i ≤ len(l). i == len(l)이면 끝에)",
+     "returns": null
+    },
+    "remove": {
+     "params": [
+      {
+       "name": "i",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "i번째 빼기. 뒤가 당겨진다. i가 범위 밖이거나 nil이면 오류",
+     "returns": null
+    },
+    "indexOf": {
+     "params": [
+      {
+       "name": "v",
+       "optional": false
+      },
+      {
+       "name": "init",
+       "optional": true
+      }
+     ],
+     "rest": false,
+     "doc": "==로 찾는다 (리스트·딕셔너리 원소는 내용으로). init부터 찾는다(기본 0). 문자열의 indexOf와 같은 규칙",
+     "returns": "num"
+    },
+    "contains": {
+     "params": [
+      {
+       "name": "v",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "v가 있는가. indexOf와 같이 ==로 비교한다",
+     "returns": "bool"
+    },
+    "slice": {
+     "params": [
+      {
+       "name": "i",
+       "optional": false
+      },
+      {
+       "name": "j",
+       "optional": true
+      }
+     ],
+     "rest": false,
+     "doc": "i 이상 j 미만 (j 생략: 끝까지). i, j가 len(l)보다 크면 len(l)로 자른다. i ≥ j면 {}. 음수는 오류",
+     "returns": "list"
+    },
+    "copy": {
+     "params": [],
+     "rest": false,
+     "doc": "얕은 복사",
+     "returns": "list"
+    },
+    "map": {
+     "params": [
+      {
+       "name": "f",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "각 원소에 f(v)를 적용한 결과",
+     "returns": "list"
+    },
+    "filter": {
+     "params": [
+      {
+       "name": "f",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "f(v)가 참인 원소만",
+     "returns": "list"
+    },
+    "join": {
+     "params": [
+      {
+       "name": "sep",
+       "optional": true
+      }
+     ],
+     "rest": false,
+     "doc": "원소를 toStr로 바꿔 sep(기본 '')으로 잇는다. 이때 toStr가 l의 길이를 바꾸면 오류다",
+     "returns": "str"
+    },
+    "sort": {
+     "params": [
+      {
+       "name": "less",
+       "optional": true
+      }
+     ],
+     "rest": false,
+     "doc": "제자리 정렬. less(a, b)가 참이면 a가 앞. less가 없으면 <로 비교한다(숫자끼리 또는 문자열끼리만, 명세 3.10). 같은 값의 순서는 유지(안정 정렬). less를 부르는 짝과 차례도 정해져 있다(상향식 병합 정렬, 바이트코드.md 8.4): less가 부작용을 갖거나 섞인 리스트에서 오류가 나도 어느 구현에서나 같다. less 없이 nan이 들어 있으면 오류다: cannot sort a list that holds nan; find it with math.isNan",
+     "returns": null
+    },
+    "shuffle": {
+     "params": [],
+     "rest": false,
+     "doc": "제자리에서 고르게 섞기",
+     "returns": null
+    },
+    "pick": {
+     "params": [],
+     "rest": false,
+     "doc": "원소 하나를 고르게 고른다. 빈 리스트는 오류",
+     "returns": null
+    }
+   },
+   "constants": {},
+   "classes": {},
+   "preloaded": true
+  },
+  "dict": {
+   "functions": {
+    "has": {
+     "params": [
+      {
+       "name": "k",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "키가 있는가. 이 절의 모든 함수에서 k는 문자열이어야 한다(아니면 오류)",
+     "returns": "bool"
+    },
+    "get": {
+     "params": [
+      {
+       "name": "k",
+       "optional": false
+      },
+      {
+       "name": "default",
+       "optional": true
+      }
+     ],
+     "rest": false,
+     "doc": "키의 값. 없으면 default(기본 nil)",
+     "returns": null
+    },
+    "remove": {
+     "params": [
+      {
+       "name": "k",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "키 지우기. 키가 없어도 오류가 아니고 nil을 돌려준다(\"없게 만든다\"는 목적이 이미 이루어졌으므로)",
+     "returns": null
+    },
+    "keys": {
+     "params": [],
+     "rest": false,
+     "doc": "넣은 순서. 정렬해서 돌 때 쓴다: let ks = d:keys() 다음 줄에 ks:sort()",
+     "returns": "list"
+    },
+    "copy": {
+     "params": [],
+     "rest": false,
+     "doc": "얕은 복사",
+     "returns": "dict"
+    }
+   },
+   "constants": {},
+   "classes": {},
+   "preloaded": true
+  },
+  "math": {
+   "functions": {
+    "abs": {
+     "params": [
+      {
+       "name": "x",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "절댓값",
+     "returns": null
+    },
+    "floor": {
+     "params": [
+      {
+       "name": "x",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "내림, 올림",
+     "returns": null
+    },
+    "ceil": {
+     "params": [
+      {
+       "name": "x",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "내림, 올림",
+     "returns": null
+    },
+    "round": {
+     "params": [
+      {
+       "name": "x",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "반올림. 0.5는 0에서 먼 쪽으로(math.round(-2.5) → -3). 정확히 계산한다: 0.5보다 조금 작은 0.49999999999999994는 0이다(math.floor(x + 0.5)는 더하면서 반올림되어 1이 된다)",
+     "returns": null
+    },
+    "sqrt": {
+     "params": [
+      {
+       "name": "x",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "제곱근",
+     "returns": null
+    },
+    "exp": {
+     "params": [
+      {
+       "name": "x",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "e의 거듭제곱, 로그(기본 자연로그. 상용로그는 math.log(x, 10))",
+     "returns": null
+    },
+    "log": {
+     "params": [
+      {
+       "name": "x",
+       "optional": false
+      },
+      {
+       "name": "base",
+       "optional": true
+      }
+     ],
+     "rest": false,
+     "doc": "e의 거듭제곱, 로그(기본 자연로그. 상용로그는 math.log(x, 10))",
+     "returns": null
+    },
+    "min": {
+     "params": [],
+     "rest": true,
+     "doc": "가장 작은 값, 큰 값. 앞에서부터 비교하므로 nan이 섞이면 결과가 순서에 달렸다(math.min(1, nan) → 1, math.min(nan, 1) → nan). nan일 수 있는 값은 math.isNan으로 먼저 거른다. 짧은 리스트는 math.min(unpack(l)), 긴 리스트는 for로 누적한다(4.1)",
+     "returns": null
+    },
+    "max": {
+     "params": [],
+     "rest": true,
+     "doc": "가장 작은 값, 큰 값. 앞에서부터 비교하므로 nan이 섞이면 결과가 순서에 달렸다(math.min(1, nan) → 1, math.min(nan, 1) → nan). nan일 수 있는 값은 math.isNan으로 먼저 거른다. 짧은 리스트는 math.min(unpack(l)), 긴 리스트는 for로 누적한다(4.1)",
+     "returns": null
+    },
+    "clamp": {
+     "params": [
+      {
+       "name": "x",
+       "optional": false
+      },
+      {
+       "name": "lo",
+       "optional": false
+      },
+      {
+       "name": "hi",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "x를 lo 이상 hi 이하로. math.min(math.max(x, lo), hi)와 같다(lo가 hi보다 크면 hi)",
+     "returns": null
+    },
+    "pow": {
+     "params": [
+      {
+       "name": "x",
+       "optional": false
+      },
+      {
+       "name": "y",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "거듭제곱 (^ 연산자는 없다). 결과가 없는 경우도 오류가 아니라 IEEE 754 값이다: math.pow(0, -1) → inf, math.pow(-8, 1 / 3) → nan, 너무 큰 결과는 부호에 맞는 inf",
+     "returns": null
+    },
+    "sin": {
+     "params": [
+      {
+       "name": "deg",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "사인, 코사인, 탄젠트 (도)",
+     "returns": null
+    },
+    "cos": {
+     "params": [
+      {
+       "name": "deg",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "사인, 코사인, 탄젠트 (도)",
+     "returns": null
+    },
+    "tan": {
+     "params": [
+      {
+       "name": "deg",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "사인, 코사인, 탄젠트 (도)",
+     "returns": null
+    },
+    "asin": {
+     "params": [
+      {
+       "name": "x",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "아크사인(-90~90도), 아크코사인(0~180도). x가 -1~1 밖이면 nan",
+     "returns": null
+    },
+    "acos": {
+     "params": [
+      {
+       "name": "x",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "아크사인(-90~90도), 아크코사인(0~180도). x가 -1~1 밖이면 nan",
+     "returns": null
+    },
+    "atan": {
+     "params": [
+      {
+       "name": "y",
+       "optional": false
+      },
+      {
+       "name": "x",
+       "optional": true
+      }
+     ],
+     "rest": false,
+     "doc": "y / x의 아크탄젠트(도). x를 생략하거나 nil이면 1이라 math.atan(y)는 보통의 아크탄젠트(-90~90)다. x를 주면 두 인자의 부호로 사분면을 정해 -180~180을 돌려주고, x가 0이어도 된다: math.atan(1, 0) → 90, math.atan(-1, 0) → -90, math.atan(0, -1) → 180, math.atan(0, 0) → 0. y가 먼저다(Lua 5.3부터의 math.atan과 같은 모양). 점 1에서 점 2 쪽의 각도는 math.atan(y2 - y1, x2 - x1)",
+     "returns": null
+    },
+    "isNan": {
+     "params": [
+      {
+       "name": "x",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "숫자가 아님(nan)인가. nan은 0/0, math.sqrt(-1), math.log(-1), inf - inf 등에서 생긴다",
+     "returns": null
+    },
+    "random": {
+     "params": [
+      {
+       "name": "a",
+       "optional": true
+      },
+      {
+       "name": "b",
+       "optional": true
+      }
+     ],
+     "rest": false,
+     "doc": "0 이상 1 미만 실수",
+     "returns": null,
+     "overloads": [
+      [],
+      [
+       {
+        "name": "a",
+        "optional": false
+       },
+       {
+        "name": "b",
+        "optional": false
+       }
+      ]
+     ]
+    },
+    "randomSeed": {
+     "params": [
+      {
+       "name": "x",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "난수 씨앗. 같은 씨앗이면 같은 난수가 나온다(다시 하기·시험용). nan은 오류다(argument 1 of math.randomSeed must not be nan). 정하지 않으면 시작할 때 시간으로 정해진다. math.random, l:shuffle(), l:pick()은 모두 이 하나의 난수 상태를 쓴다. 그래서 같은 씨앗과 같은 호출 순서면 섞기·고르기 결과도 같다(같은 Sofia 판에서. 판이 바뀌면 난수 알고리즘이 바뀔 수 있다)",
+     "returns": null
+    }
+   },
+   "constants": {
+    "PI": {
+     "type": "num",
+     "doc": "3.14159265358979…"
+    },
+    "HUGE": {
+     "type": "num",
+     "doc": "inf (무한대). 최솟값을 찾을 때 처음 값, \"끝없이 반복\" 같은 자리에 쓴다"
+    }
+   },
+   "classes": {},
+   "preloaded": true
+  },
+  "os": {
+   "functions": {
+    "time": {
+     "params": [
+      {
+       "name": "d",
+       "optional": true
+      }
+     ],
+     "rest": false,
+     "doc": "지금 시각(1970년 이후 초). 날짜 딕셔너리 d = {year = …, month = …, day = …, hour = …, min = …, sec = …}를 주면 그 시각 (월·일은 1부터, 지역 시간)",
+     "returns": "num"
+    },
+    "date": {
+     "params": [
+      {
+       "name": "fmt",
+       "optional": true
+      },
+      {
+       "name": "time",
+       "optional": true
+      }
+     ],
+     "rest": false,
+     "doc": "os.date('%Y-%m-%d'). fmt가 없으면 '%c'(날짜와 시각), time이 없으면 지금이다. 언제나 문자열을 돌려준다(Lua의 '*t' 형태는 없다). 쓸 수 있는 코드: %a %A %b %B %c %d %H %I %j %m %M %p %S %U %w %W %x %X %y %Y %%(어느 시스템에서나 같게 쓰는 것. %Z는 시스템 언어로 써서 뺐다). 그 밖은 오류: '%q' is not supported in os.date; use %Y %m %d %H %M %S and the like, %% for a literal %(끝에 혼자 남은 %도 같다). 나타낼 수 없는 시각은 argument 2 of os.date is a time out of range",
+     "returns": "str"
+    },
+    "clock": {
+     "params": [],
+     "rest": false,
+     "doc": "프로그램이 쓴 CPU 시간(초). 기다리는 동안(화면 갱신 대기, MCU 대기)에는 늘지 않는다",
+     "returns": "num"
+    },
+    "monotonic": {
+     "params": [],
+     "rest": false,
+     "doc": "실제로 흐른 시간(초, 소수 포함). 기준점은 정해져 있지 않고 두 값의 차이만 뜻이 있다. 시계를 바꿔도 뒤로 가지 않는다. 쿨다운, 디바운스, 처리 시간 재기에 쓴다: let t0 = os.monotonic() … os.monotonic() - t0",
+     "returns": "num"
+    }
+   },
+   "constants": {},
+   "classes": {},
+   "importable": true
+  },
+  "json": {
+   "functions": {
+    "encode": {
+     "params": [
+      {
+       "name": "v",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "값을 JSON 문자열로. 빈칸과 줄바꿈 없이 한 줄로 쓴다",
+     "returns": "str"
+    },
+    "decode": {
+     "params": [
+      {
+       "name": "s",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "JSON 문자열을 값으로. 잘못된 글이면 오류",
+     "returns": null
+    }
+   },
+   "constants": {},
+   "classes": {},
+   "importable": true
+  },
+  "bit": {
+   "functions": {
+    "band": {
+     "params": [
+      {
+       "name": "a",
+       "optional": false
+      },
+      {
+       "name": "b",
+       "optional": false
+      }
+     ],
+     "rest": true,
+     "doc": "비트 AND. 인자 둘 이상",
+     "returns": null
+    },
+    "bor": {
+     "params": [
+      {
+       "name": "a",
+       "optional": false
+      },
+      {
+       "name": "b",
+       "optional": false
+      }
+     ],
+     "rest": true,
+     "doc": "비트 OR",
+     "returns": null
+    },
+    "bxor": {
+     "params": [
+      {
+       "name": "a",
+       "optional": false
+      },
+      {
+       "name": "b",
+       "optional": false
+      }
+     ],
+     "rest": true,
+     "doc": "비트 XOR",
+     "returns": null
+    },
+    "bnot": {
+     "params": [
+      {
+       "name": "a",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "비트 NOT (bit.bnot(0) → 4294967295)",
+     "returns": null
+    },
+    "shl": {
+     "params": [
+      {
+       "name": "a",
+       "optional": false
+      },
+      {
+       "name": "n",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "왼쪽으로 n칸. 32칸 밖으로 나간 비트는 버린다(bit.shl(1, 32) → 0)",
+     "returns": null
+    },
+    "shr": {
+     "params": [
+      {
+       "name": "a",
+       "optional": false
+      },
+      {
+       "name": "n",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "오른쪽으로 n칸 (부호 없이: 왼쪽은 0으로 찬다)",
+     "returns": null
+    },
+    "test": {
+     "params": [
+      {
+       "name": "a",
+       "optional": false
+      },
+      {
+       "name": "n",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "n번 비트(0~31, 0이 가장 낮은 비트)가 1인가",
+     "returns": "bool"
+    }
+   },
+   "constants": {},
+   "classes": {},
+   "importable": true
+  },
+  "file": {
+   "functions": {
+    "read": {
+     "params": [
+      {
+       "name": "path",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "파일 전체(끝까지)를 글로. UTF-8이 아니면 오류(file.readBytes를 쓴다)",
+     "returns": "str"
+    },
+    "write": {
+     "params": [
+      {
+       "name": "path",
+       "optional": false
+      },
+      {
+       "name": "s",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "글 s로 파일을 새로 쓴다(있으면 덮어쓴다)",
+     "returns": null
+    },
+    "append": {
+     "params": [
+      {
+       "name": "path",
+       "optional": false
+      },
+      {
+       "name": "s",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "파일 끝에 덧붙인다(없으면 만든다)",
+     "returns": null
+    },
+    "readBytes": {
+     "params": [
+      {
+       "name": "path",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "파일 전체를 바이트(0~255 숫자)의 리스트로",
+     "returns": "list"
+    },
+    "writeBytes": {
+     "params": [
+      {
+       "name": "path",
+       "optional": false
+      },
+      {
+       "name": "l",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "바이트 리스트로 파일을 새로 쓴다. 원소는 0~255의 정수",
+     "returns": null
+    },
+    "exists": {
+     "params": [
+      {
+       "name": "path",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "파일이나 폴더가 있는가",
+     "returns": "bool"
+    },
+    "isDir": {
+     "params": [
+      {
+       "name": "path",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "폴더인가",
+     "returns": "bool"
+    },
+    "remove": {
+     "params": [
+      {
+       "name": "path",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "파일, 또는 빈 폴더를 지운다",
+     "returns": null
+    },
+    "list": {
+     "params": [
+      {
+       "name": "path",
+       "optional": true
+      }
+     ],
+     "rest": false,
+     "doc": "폴더 안의 이름들, 코드 포인트 순서({'a.txt', 'save'}). 인자가 없으면 프로젝트 폴더. 폴더인지는 file.isDir로 본다: for n in file.list('save') do if file.isDir('save/{n}') then … end end",
+     "returns": "list"
+    },
+    "makeDir": {
+     "params": [
+      {
+       "name": "path",
+       "optional": false
+      }
+     ],
+     "rest": false,
+     "doc": "폴더를 만든다. 중간 폴더도 만들고, 이미 있으면 아무 일도 없다",
+     "returns": null
+    }
+   },
+   "constants": {},
+   "classes": {},
+   "importable": true
+  }
+ },
+ "colon": {
+  "str": {
+   "slice": {
+    "params": [
+     {
+      "name": "i",
+      "optional": false
+     },
+     {
+      "name": "j",
+      "optional": true
+     }
+    ],
+    "rest": false,
+    "doc": "i 이상 j 미만 (j 생략: 끝까지). i, j가 len(s)보다 크면 len(s)로 자른다. i ≥ j면 ''. 음수는 오류",
+    "returns": "str"
+   },
+   "upper": {
+    "params": [],
+    "rest": false,
+    "doc": "영문 대소문자. a~z, A~Z만 바꾸고 다른 글자(한글 등)는 그대로 둔다",
+    "returns": "str"
+   },
+   "lower": {
+    "params": [],
+    "rest": false,
+    "doc": "영문 대소문자. a~z, A~Z만 바꾸고 다른 글자(한글 등)는 그대로 둔다",
+    "returns": "str"
+   },
+   "trim": {
+    "params": [],
+    "rest": false,
+    "doc": "앞뒤 공백 없애기",
+    "returns": "str"
+   },
+   "rep": {
+    "params": [
+     {
+      "name": "n",
+      "optional": false
+     }
+    ],
+    "rest": false,
+    "doc": "n번 반복: '*':rep(3) → '*'. n이 0 이하면 ''",
+    "returns": "str"
+   },
+   "split": {
+    "params": [
+     {
+      "name": "sep",
+      "optional": false
+     }
+    ],
+    "rest": false,
+    "doc": "sep(글자 그대로)으로 나누기: 'a,b,,c':split(',') → {'a', 'b', '', 'c'}. 빈 문자열은 {''}. sep이 ''이면 오류(글자마다는 for ch in s)",
+    "returns": "list"
+   },
+   "contains": {
+    "params": [
+     {
+      "name": "part",
+      "optional": false
+     }
+    ],
+    "rest": false,
+    "doc": "part(글자 그대로)가 들어 있는가. part가 ''이면 true",
+    "returns": "bool"
+   },
+   "startsWith": {
+    "params": [
+     {
+      "name": "part",
+      "optional": false
+     }
+    ],
+    "rest": false,
+    "doc": "part(글자 그대로)로 시작하는가, 끝나는가. part가 s보다 길면 false, ''이면 true",
+    "returns": "bool"
+   },
+   "endsWith": {
+    "params": [
+     {
+      "name": "part",
+      "optional": false
+     }
+    ],
+    "rest": false,
+    "doc": "part(글자 그대로)로 시작하는가, 끝나는가. part가 s보다 길면 false, ''이면 true",
+    "returns": "bool"
+   },
+   "indexOf": {
+    "params": [
+     {
+      "name": "part",
+      "optional": false
+     },
+     {
+      "name": "init",
+      "optional": true
+     }
+    ],
+    "rest": false,
+    "doc": "part(글자 그대로)가 처음 나오는 위치. init부터 찾는다(기본 0). part가 ''이면 init(len(s)보다 크면 len(s)). 리스트의 indexOf와 같은 이름, 같은 규칙",
+    "returns": "num"
+   },
+   "match": {
+    "params": [
+     {
+      "name": "pat",
+      "optional": false
+     },
+     {
+      "name": "init",
+      "optional": true
+     }
+    ],
+    "rest": false,
+    "doc": "패턴이 맞는 부분. 캡처가 있으면 캡처들(여러 값), 없으면 맞는 부분 전체",
+    "returns": null
+   },
+   "matchAll": {
+    "params": [
+     {
+      "name": "pat",
+      "optional": false
+     }
+    ],
+    "rest": false,
+    "doc": "패턴이 맞는 부분 모두. 언제나 맞은 문자열 전체의 리스트다(캡처가 있어도 같다). 캡처가 필요하면 결과를 돌며 m:match(pat)",
+    "returns": "list"
+   },
+   "replace": {
+    "params": [
+     {
+      "name": "old",
+      "optional": false
+     },
+     {
+      "name": "new",
+      "optional": false
+     }
+    ],
+    "rest": false,
+    "doc": "old(글자 그대로)를 모두 new(글자 그대로)로 바꾼다: 'a.b.c':replace('.', '/') → 'a/b/c'. old가 ''이면 오류",
+    "returns": "str"
+   },
+   "gsub": {
+    "params": [
+     {
+      "name": "pat",
+      "optional": false
+     },
+     {
+      "name": "repl",
+      "optional": false
+     },
+     {
+      "name": "n",
+      "optional": true
+     }
+    ],
+    "rest": false,
+    "doc": "패턴으로 바꾸기. repl: 문자열(%1 캡처 참조) 또는 함수(맞은 부분이나 캡처를 받아 문자열을 돌려준다)",
+    "returns": "str"
+   },
+   "format": {
+    "params": [],
+    "rest": true,
+    "doc": "형식 맞추기 (3.2)",
+    "returns": "str"
+   },
+   "code": {
+    "params": [],
+    "rest": false,
+    "doc": "첫 글자의 코드 포인트: '가':code() → 44032. i번째 글자는 s[i]:code(). 빈 문자열은 오류",
+    "returns": "num"
+   }
+  },
+  "list": {
+   "push": {
+    "params": [
+     {
+      "name": "v",
+      "optional": false
+     }
+    ],
+    "rest": false,
+    "doc": "끝에 넣기",
+    "returns": null
+   },
+   "pop": {
+    "params": [],
+    "rest": false,
+    "doc": "끝에서 빼기. 비었으면 오류",
+    "returns": null
+   },
+   "insert": {
+    "params": [
+     {
+      "name": "i",
+      "optional": false
+     },
+     {
+      "name": "v",
+      "optional": false
+     }
+    ],
+    "rest": false,
+    "doc": "i번째에 넣기. 뒤가 밀린다 (0 ≤ i ≤ len(l). i == len(l)이면 끝에)",
+    "returns": null
+   },
+   "remove": {
+    "params": [
+     {
+      "name": "i",
+      "optional": false
+     }
+    ],
+    "rest": false,
+    "doc": "i번째 빼기. 뒤가 당겨진다. i가 범위 밖이거나 nil이면 오류",
+    "returns": null
+   },
+   "indexOf": {
+    "params": [
+     {
+      "name": "v",
+      "optional": false
+     },
+     {
+      "name": "init",
+      "optional": true
+     }
+    ],
+    "rest": false,
+    "doc": "==로 찾는다 (리스트·딕셔너리 원소는 내용으로). init부터 찾는다(기본 0). 문자열의 indexOf와 같은 규칙",
+    "returns": "num"
+   },
+   "contains": {
+    "params": [
+     {
+      "name": "v",
+      "optional": false
+     }
+    ],
+    "rest": false,
+    "doc": "v가 있는가. indexOf와 같이 ==로 비교한다",
+    "returns": "bool"
+   },
+   "slice": {
+    "params": [
+     {
+      "name": "i",
+      "optional": false
+     },
+     {
+      "name": "j",
+      "optional": true
+     }
+    ],
+    "rest": false,
+    "doc": "i 이상 j 미만 (j 생략: 끝까지). i, j가 len(l)보다 크면 len(l)로 자른다. i ≥ j면 {}. 음수는 오류",
+    "returns": "list"
+   },
+   "copy": {
+    "params": [],
+    "rest": false,
+    "doc": "얕은 복사",
+    "returns": "list"
+   },
+   "map": {
+    "params": [
+     {
+      "name": "f",
+      "optional": false
+     }
+    ],
+    "rest": false,
+    "doc": "각 원소에 f(v)를 적용한 결과",
+    "returns": "list"
+   },
+   "filter": {
+    "params": [
+     {
+      "name": "f",
+      "optional": false
+     }
+    ],
+    "rest": false,
+    "doc": "f(v)가 참인 원소만",
+    "returns": "list"
+   },
+   "join": {
+    "params": [
+     {
+      "name": "sep",
+      "optional": true
+     }
+    ],
+    "rest": false,
+    "doc": "원소를 toStr로 바꿔 sep(기본 '')으로 잇는다. 이때 toStr가 l의 길이를 바꾸면 오류다",
+    "returns": "str"
+   },
+   "sort": {
+    "params": [
+     {
+      "name": "less",
+      "optional": true
+     }
+    ],
+    "rest": false,
+    "doc": "제자리 정렬. less(a, b)가 참이면 a가 앞. less가 없으면 <로 비교한다(숫자끼리 또는 문자열끼리만, 명세 3.10). 같은 값의 순서는 유지(안정 정렬). less를 부르는 짝과 차례도 정해져 있다(상향식 병합 정렬, 바이트코드.md 8.4): less가 부작용을 갖거나 섞인 리스트에서 오류가 나도 어느 구현에서나 같다. less 없이 nan이 들어 있으면 오류다: cannot sort a list that holds nan; find it with math.isNan",
+    "returns": null
+   },
+   "shuffle": {
+    "params": [],
+    "rest": false,
+    "doc": "제자리에서 고르게 섞기",
+    "returns": null
+   },
+   "pick": {
+    "params": [],
+    "rest": false,
+    "doc": "원소 하나를 고르게 고른다. 빈 리스트는 오류",
+    "returns": null
+   }
+  },
+  "dict": {
+   "has": {
+    "params": [
+     {
+      "name": "k",
+      "optional": false
+     }
+    ],
+    "rest": false,
+    "doc": "키가 있는가. 이 절의 모든 함수에서 k는 문자열이어야 한다(아니면 오류)",
+    "returns": "bool"
+   },
+   "get": {
+    "params": [
+     {
+      "name": "k",
+      "optional": false
+     },
+     {
+      "name": "default",
+      "optional": true
+     }
+    ],
+    "rest": false,
+    "doc": "키의 값. 없으면 default(기본 nil)",
+    "returns": null
+   },
+   "remove": {
+    "params": [
+     {
+      "name": "k",
+      "optional": false
+     }
+    ],
+    "rest": false,
+    "doc": "키 지우기. 키가 없어도 오류가 아니고 nil을 돌려준다(\"없게 만든다\"는 목적이 이미 이루어졌으므로)",
+    "returns": null
+   },
+   "keys": {
+    "params": [],
+    "rest": false,
+    "doc": "넣은 순서. 정렬해서 돌 때 쓴다: let ks = d:keys() 다음 줄에 ks:sort()",
+    "returns": "list"
+   },
+   "copy": {
+    "params": [],
+    "rest": false,
+    "doc": "얕은 복사",
+    "returns": "dict"
+   }
+  }
+ },
+ "basic": {
+  "print": {
+   "params": [],
+   "rest": true,
+   "doc": "값들을 콘솔에 한 줄로 출력",
+   "returns": null
+  },
+  "type": {
+   "params": [
+    {
+     "name": "x",
+     "optional": false
+    }
+   ],
+   "rest": false,
+   "doc": "자료형 이름",
+   "returns": "str"
+  },
+  "len": {
+   "params": [
+    {
+     "name": "x",
+     "optional": false
+    }
+   ],
+   "rest": false,
+   "doc": "문자열·리스트·딕셔너리의 길이",
+   "returns": "num"
+  },
+  "toStr": {
+   "params": [
+    {
+     "name": "x",
+     "optional": false
+    }
+   ],
+   "rest": false,
+   "doc": "값을 문자열로",
+   "returns": "str"
+  },
+  "toNum": {
+   "params": [
+    {
+     "name": "s",
+     "optional": false
+    },
+    {
+     "name": "base",
+     "optional": true
+    }
+   ],
+   "rest": false,
+   "doc": "문자열을 숫자로",
+   "returns": "num"
+  },
+  "isSame": {
+   "params": [
+    {
+     "name": "a",
+     "optional": false
+    },
+    {
+     "name": "b",
+     "optional": false
+    }
+   ],
+   "rest": false,
+   "doc": "같은 대상인가",
+   "returns": "bool"
+  },
+  "isObj": {
+   "params": [
+    {
+     "name": "x",
+     "optional": false
+    },
+    {
+     "name": "Cls",
+     "optional": false
+    }
+   ],
+   "rest": false,
+   "doc": "그 클래스(자식 클래스 포함)의 객체인가",
+   "returns": "bool"
+  },
+  "unpack": {
+   "params": [
+    {
+     "name": "l",
+     "optional": false
+    }
+   ],
+   "rest": false,
+   "doc": "리스트를 여러 값으로 펼친다",
+   "returns": null
+  },
+  "error": {
+   "params": [
+    {
+     "name": "msg",
+     "optional": false
+    },
+    {
+     "name": "level",
+     "optional": true
+    }
+   ],
+   "rest": false,
+   "doc": "오류를 일으킨다",
+   "returns": null
+  },
+  "assert": {
+   "params": [
+    {
+     "name": "v",
+     "optional": false
+    },
+    {
+     "name": "msg",
+     "optional": true
+    }
+   ],
+   "rest": false,
+   "doc": "v가 거짓이면 오류",
+   "returns": null
+  },
+  "pcall": {
+   "params": [
+    {
+     "name": "f",
+     "optional": false
+    }
+   ],
+   "rest": true,
+   "doc": "오류를 잡는 호출",
+   "returns": null
+  },
+  "traceback": {
+   "params": [
+    {
+     "name": "msg",
+     "optional": true
+    }
+   ],
+   "rest": false,
+   "doc": "지금의 호출 경로",
+   "returns": "str"
+  },
+  "here": {
+   "params": [
+    {
+     "name": "path",
+     "optional": false
+    }
+   ],
+   "rest": false,
+   "doc": "이 파일의 폴더 기준 경로를 프로젝트 기준 경로로",
+   "returns": "str"
+  }
+ },
+ "globals": {
+  "global": {
+   "type": "dict",
+   "doc": "모든 파일이 함께 쓰는 딕셔너리"
+  }
+ }
+}

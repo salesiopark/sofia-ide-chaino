@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sofia Chaino IDE</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<nav id="menubar" role="menubar" aria-label="주 메뉴">
+  <div id="menubar-items"></div>
+  <div id="menubar-right">Sofia Chaino IDE · Rust + Tauri v2</div>
+</nav>
+<div id="menu-dropdown" class="menu-popup" role="menu" hidden></div>
+<div id="menu-submenu" class="menu-popup" role="menu" hidden></div>
+
+<div id="toolbar" role="toolbar" aria-label="도구 모음">
+  <div class="tb-group">
+    <button id="btn-open-folder" class="tb-btn" title="프로젝트 폴더 열기 (Ctrl+O)">📂 폴더 열기</button>
+    <button id="btn-new-project" class="tb-btn" title="새 Chaino 프로젝트 만들기">✨ 새 프로젝트</button>
+    <button id="btn-new-file" class="tb-btn" title="새 파일 만들기 (Ctrl+N)" disabled>＋ 새 파일</button>
+    <button id="btn-save" class="tb-btn" title="저장 (Ctrl+S)" disabled>💾 저장</button>
+  </div>
+  <div class="tb-group">
+    <button id="btn-run-board" class="tb-btn tb-run" title="실제 Chaino 보드에 업로드 후 실행 (F5)" disabled>▶ 보드 실행</button>
+    <button id="btn-run-sim" class="tb-btn tb-sim" title="PC 시뮬레이터(sim_chaino_hana)에서 실행 (Ctrl+F5)" disabled>🧪 시뮬레이터</button>
+    <button id="btn-compile" class="tb-btn" title="보드 없이 .sf → .sfc 컴파일 검사 (F7)" disabled>✓ 컴파일</button>
+    <button id="btn-stop" class="tb-btn tb-stop" title="실행 중단 (Shift+F5)" disabled>■ 정지</button>
+  </div>
+  <div class="tb-group">
+    <button id="btn-chaino-status" class="tb-btn chaino-btn" title="Chaino USB 연결 상태 확인 및 상세 보기">
+      <span class="chaino-dot dot-off" aria-hidden="true"></span>
+      <span class="chaino-label">Chaino 확인 중...</span>
+    </button>
+    <button id="btn-chaino-flash" class="tb-btn tb-tool" title="Chaino 보드에 Sofia 펌웨어(.uf2) 저장">⬇ 펌웨어 저장</button>
+  </div>
+  <div class="tb-group">
+    <button id="btn-toggle-sidebar" class="tb-btn tb-toggle on" title="사이드바 토글 (Ctrl+B)">◧ 사이드바</button>
+    <button id="btn-toggle-panel" class="tb-btn tb-toggle on" title="하단 패널 토글 (Ctrl+J)">⬓ 패널</button>
+    <button id="btn-clear-output" class="tb-btn" title="출력 지우기">⌫ 출력 지움</button>
+  </div>
+  <span id="target-file"></span>
+</div>
+
+<div id="work">
+  <nav id="activitybar" role="tablist" aria-orientation="vertical" aria-label="활동 막대">
+    <button class="ab-btn on" data-view="files" role="tab" title="파일 탐색기 (Ctrl+B)" aria-label="파일">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 6.5h6l2 2.5h9v9.5h-17z"/></svg>
+    </button>
+    <button class="ab-btn" data-view="board" role="tab" title="보드 & I²C 체인 제어" aria-label="보드 및 체인">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="6" y="6" width="12" height="12" rx="2"/>
+        <path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>
+      </svg>
+    </button>
+  </nav>
+
+  <div id="work-left">
+    <div id="main">
+      <aside id="sidebar">
+        <!-- View 1: Files -->
+        <div id="view-files" class="side-view">
+          <div class="side-head">
+            <span id="folder-name" class="side-title">프로젝트 없음</span>
+            <button id="btn-refresh-tree" class="side-icon" title="파일 목록 새로 고침">⟳</button>
+          </div>
+          <div id="tree"></div>
+        </div>
+
+        <!-- View 2: Board & I2C Chain Topology -->
+        <div id="view-board" class="side-view" hidden>
+          <div class="side-head">
+            <span class="side-title">보드 &amp; I²C 체인</span>
+            <button id="btn-refresh-board" class="side-icon" title="USB 연결 상태 새로 고침">⟳</button>
+          </div>
+          <div id="board-panel-body" class="side-body"></div>
+        </div>
+      </aside>
+
+      <div id="split-side" class="splitter col" title="끌어서 너비 조절"></div>
+
+      <section id="center">
+        <div id="tabs"></div>
+        <div id="md-bar" hidden>
+          <span id="md-name"></span>
+          <span class="md-gap"></span>
+          <div class="md-seg" role="group" aria-label="Markdown 보기 방식">
+            <button id="btn-md-view" class="tb-btn on" title="문서 보기 (Ctrl+Shift+V)">👁 보기</button>
+            <button id="btn-md-edit" class="tb-btn" title="원문 편집 (Ctrl+Shift+V)">✎ 원문</button>
+          </div>
+          <span class="md-hint">Ctrl+Shift+V</span>
+        </div>
+        <div id="editor"></div>
+        <div id="md-view" tabindex="0" hidden><article id="md-body"></article></div>
+        <div id="welcome">
+          <div class="welcome-card">
+            <h1>Sofia Chaino IDE</h1>
+            <p class="welcome-sub">Chaino RP2040 전용 통합 개발 환경 (Rust 네이티브 통신 + Monaco 에디터)</p>
+            <div class="welcome-actions">
+              <button id="welcome-open" class="tb-btn btn-primary">📂 프로젝트 폴더 열기</button>
+              <button id="welcome-new" class="tb-btn">✨ 새 Chaino 프로젝트</button>
+              <button id="welcome-examples" class="tb-btn">📘 내장 예제 보기</button>
+              <button id="welcome-flash" class="tb-btn tb-tool">⬇ 펌웨어 저장 (.uf2)</button>
+            </div>
+            <div class="welcome-shortcuts">
+              <span><b>F5</b> 보드 실행</span>
+              <span><b>Ctrl+F5</b> 시뮬레이터 실행</span>
+              <span><b>F7</b> 컴파일 검사</span>
+              <span><b>Shift+F5</b> 실행 정지</span>
+              <span><b>Ctrl+S</b> 저장</span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div id="split-panel" class="splitter row-split" title="끌어서 높이 조절"></div>
+
+    <section id="panel">
+      <div id="panel-tabs">
+        <button data-tab="output" class="on">출력</button>
+        <button data-tab="problems">문제 <span id="problem-count"></span></button>
+        <span id="panel-mem-badge"></span>
+      </div>
+      <div id="output-wrap">
+        <pre id="output"></pre>
+      </div>
+      <div id="problems" hidden></div>
+    </section>
+  </div>
+</div>
+
+<footer id="status">
+  <span id="status-left">준비됨</span>
+  <span id="status-right"></span>
+</footer>
+
+<div id="modal-backdrop" hidden>
+  <div id="modal-dialog" role="dialog" aria-modal="true">
+    <div id="modal-title"></div>
+    <div id="modal-body"></div>
+    <div id="modal-actions"></div>
+  </div>
+</div>
+
+<script src="vendor/marked.umd.js"></script>
+<script src="vendor/purify.min.js"></script>
+<script src="vendor/monaco/vs/loader.js"></script>
+<script src="sofia-language.js"></script>
+<script src="sofia-complete.js"></script>
+<script src="chaino-api.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+-- Hana 예제 09: GP26 ADC 아날로그 입력으로 GP15 LED PWM 밝기 제어
+import chaino as ch
+
+let hana = ch.Hana()
+let adc = hana.Adc(26)
+let led = hana.Pwm(15, 1000)
+
+print("Hana ADC -> PWM dimmer:", hana.who())
+for i = 1, 5 do
+    let ratio = adc.read()
+    led.setDuty(ratio)
+    print("step:", i, "adc:", ratio, "duty:", led.getDuty())
+    ch.sleep(50)
+end
+
+led.close()
+adc.close()
+print("dimmer done")

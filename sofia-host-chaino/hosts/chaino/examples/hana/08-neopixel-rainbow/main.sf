@@ -1,0 +1,25 @@
+-- Hana 예제 08: 내장 GP16 NeoPixel 무지개 색상 전환
+import chaino as ch
+
+let hana = ch.Hana()
+let neo = hana.Neopixel(16, 1)
+neo.setBrightness(0.3)
+
+let palette = {
+    {255, 0, 0},     -- 빨강
+    {255, 140, 0},   -- 주황
+    {255, 220, 0},   -- 노랑
+    {0, 220, 60},    -- 초록
+    {0, 140, 255},   -- 파랑
+    {160, 40, 255}   -- 보라
+}
+
+print("Hana NeoPixel rainbow:", hana.who())
+for rgb in palette do
+    neo.fill(rgb[0], rgb[1], rgb[2])
+    neo.show()
+    ch.sleep(80)
+end
+
+neo.close()
+print("rainbow done")

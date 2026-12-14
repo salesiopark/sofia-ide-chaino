@@ -1,0 +1,195 @@
+/* COBS codec, frame encoder/decoder, non-blocking TX ring buffer, and SPSC command queue. */
+#include <string.h>
+#include "rp_crc.h"
+#include "rp_proto.h"
+
+size_t rp_cobs_encode(const uint8_t *in, size_t len, uint8_t *out) {
+    size_t read_idx = 0;
+    size_t write_idx = 1;
+    size_t code_idx = 0;
+    uint8_t code = 1;
+
+    while (read_idx < len) {
+        if (in[read_idx] == 0) {
+            out[code_idx] = code;
+            code = 1;
+            code_idx = write_idx++;
+            read_idx++;
+        } else {
+            out[write_idx++] = in[read_idx++];
+            code++;
+            if (code == 0xFFu) {
+                out[code_idx] = code;
+                code = 1;
+                code_idx = write_idx++;
+            }
+        }
+    }
+    out[code_idx] = code;
+    return write_idx;
+}
+
+int rp_cobs_decode(const uint8_t *in, size_t len, uint8_t *out, size_t out_cap, size_t *out_len) {
+    size_t read_idx = 0;
+    size_t write_idx = 0;
+
+    if (len == 0)
+        return -1;
+
+    while (read_idx < len) {
+        uint8_t code = in[read_idx++];
+        uint8_t i;
+        if (code == 0)
+            return -1;
+        if (read_idx + (size_t)(code - 1u) > len)
+            return -1;
+        for (i = 1; i < code; i++) {
+            if (write_idx >= out_cap)
+                return -1;
+            out[write_idx++] = in[read_idx++];
+        }
+        if (code < 0xFFu && read_idx < len) {
+            if (write_idx >= out_cap)
+                return -1;
+            out[write_idx++] = 0;
+        }
+    }
+    *out_len = write_idx;
+    return 0;
+}
+
+size_t rp_frame_encode(uint8_t type, uint8_t seq, const uint8_t *payload, uint16_t len, uint8_t *out_wire) {
+    uint8_t raw[RP_PROTO_RAW_MAX];
+    uint32_t crc;
+    size_t cobs_len;
+
+    if (len > RP_PROTO_MAX_PAYLOAD)
+        len = RP_PROTO_MAX_PAYLOAD;
+
+    raw[0] = type;
+    raw[1] = seq;
+    rp_put_u16(raw + 2, len);
+    if (len > 0 && payload != NULL)
+        memcpy(raw + 4, payload, len);
+    crc = rp_crc32(raw, (size_t)4u + len);
+    rp_put_u32(raw + 4 + len, crc);
+
+    cobs_len = rp_cobs_encode(raw, (size_t)8u + len, out_wire);
+    out_wire[cobs_len++] = 0x00u; /* frame delimiter */
+    return cobs_len;
+}
+
+void rp_rx_init(rp_RxParser *p) {
+    p->pos = 0;
+    p->overflow = 0;
+}
+
+int rp_rx_feed(rp_RxParser *p, uint8_t byte, rp_Frame *out) {
+    uint8_t raw[RP_PROTO_RAW_MAX];
+    size_t raw_len = 0;
+    uint16_t plen;
+    uint32_t got_crc, calc_crc;
+
+    if (byte == 0x00u) {
+        int was_over = p->overflow;
+        size_t n = p->pos;
+        p->pos = 0;
+        p->overflow = 0;
+        if (was_over || n == 0)
+            return was_over ? -1 : 0;
+        if (rp_cobs_decode(p->buf, n, raw, sizeof raw, &raw_len) != 0)
+            return -1;
+        if (raw_len < 8u)
+            return -1;
+        plen = rp_get_u16(raw + 2);
+        if ((size_t)plen + 8u != raw_len || plen > RP_PROTO_MAX_PAYLOAD)
+            return -1;
+        got_crc = rp_get_u32(raw + 4 + plen);
+        calc_crc = rp_crc32(raw, (size_t)4u + plen);
+        if (got_crc != calc_crc)
+            return -1;
+        out->type = raw[0];
+        out->seq = raw[1];
+        out->len = plen;
+        if (plen > 0)
+            memcpy(out->payload, raw + 4, plen);
+        return 1;
+    }
+
+    if (p->pos < sizeof p->buf)
+        p->buf[p->pos++] = byte;
+    else
+        p->overflow = 1;
+    return 0;
+}
+
+/* ---------------- Non-blocking TX ring buffer ---------------- */
+
+void rp_txring_init(rp_TxRing *r) {
+    r->head = 0;
+    r->tail = 0;
+    r->dropped = 0;
+}
+
+void rp_txring_write(rp_TxRing *r, const char *s, size_t n, int connected) {
+    size_t i;
+    uint32_t head;
+    if (!connected || s == NULL || n == 0) {
+        if (n > 0)
+            r->dropped += (uint32_t)n;
+        return;
+    }
+    head = r->head;
+    for (i = 0; i < n; i++) {
+        uint32_t next = (head + 1u) & (RP_TX_RING_SIZE - 1u);
+        if (next == r->tail) {
+            r->dropped += (uint32_t)(n - i);
+            break;
+        }
+        r->data[head] = (uint8_t)s[i];
+        head = next;
+    }
+    r->head = head;
+}
+
+size_t rp_txring_read(rp_TxRing *r, uint8_t *out, size_t max_len, int *out_had_drop) {
+    uint32_t tail = r->tail;
+    uint32_t head = r->head;
+    size_t count = 0;
+
+    if (out_had_drop != NULL) {
+        *out_had_drop = (r->dropped != 0u) ? 1 : 0;
+        if (*out_had_drop)
+            r->dropped = 0;
+    }
+    while (tail != head && count < max_len) {
+        out[count++] = r->data[tail];
+        tail = (tail + 1u) & (RP_TX_RING_SIZE - 1u);
+    }
+    r->tail = tail;
+    return count;
+}
+
+/* ---------------- SPSC command queue ---------------- */
+
+void rp_cmdq_init(rp_CmdQueue *q) {
+    q->head = 0;
+    q->tail = 0;
+}
+
+int rp_cmdq_push(rp_CmdQueue *q, const rp_Frame *f) {
+    uint32_t next = (q->head + 1u) % RP_CMD_Q_CAP;
+    if (next == q->tail)
+        return 0; /* queue full */
+    q->items[q->head] = *f;
+    q->head = next;
+    return 1;
+}
+
+int rp_cmdq_pop(rp_CmdQueue *q, rp_Frame *out) {
+    if (q->tail == q->head)
+        return 0;
+    *out = q->items[q->tail];
+    q->tail = (q->tail + 1u) % RP_CMD_Q_CAP;
+    return 1;
+}

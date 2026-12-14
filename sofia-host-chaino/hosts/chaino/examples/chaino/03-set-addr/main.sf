@@ -1,0 +1,14 @@
+-- Chaino 예제 03: I2C 주소(0x08..0x77) 확인 및 Flash 저장 (setAddr)
+import chaino as ch
+
+let board = ch.Chaino()
+print("보드:", board.who(), "로컬:", board.isLocal())
+
+-- 새 주소를 Flash에 저장하면 다음 리셋(전원 재인가) 후부터 적용됩니다.
+-- 아래 주소를 원하는 값(0x08..0x77, 예: 0x41)으로 바꾸어 사용하세요.
+let newAddr = 0x41
+board.setAddr(newAddr)
+print("저장 요청한 I2C 주소:", newAddr, "(리셋 후 슬레이브 모드에서 적용)")
+
+board.close()
+print("set addr done")

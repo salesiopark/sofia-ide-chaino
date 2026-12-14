@@ -1,0 +1,15 @@
+-- Chaino 예제 01: 보드 기본 정보 및 시스템 상태 조회 (ch.Chaino)
+import chaino as ch
+
+let board = ch.Chaino()
+print("보드 이름:", board.who())
+print("펌웨어 버전:", board.getVersion())
+print("로컬 마스터 여부:", board.isLocal())
+print("현재 주소:", board.getAddr())
+print("연결 응답(ping):", board.ping())
+print("온칩 온도(C):", board.tempC())
+print("부팅 경과 시간(ms):", ch.millis())
+print("VM 사용 메모리(bytes):", ch.memUsed())
+
+board.close()
+print("board info done")

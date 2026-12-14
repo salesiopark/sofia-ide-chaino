@@ -1,0 +1,21 @@
+-- Chaino 예제 05: NeoPixel RGB LED 제어 (GP16 내장 NeoPixel 또는 외부 스트립)
+import chaino as ch
+
+let hana = ch.Hana()
+let neo = hana.Neopixel(16, 1)
+neo.setBrightness(0.25)
+
+neo.fill(255, 0, 0)
+neo.show()
+ch.sleep(1500)
+
+neo.fill(0, 255, 0)
+neo.show()
+ch.sleep(1500)
+
+neo.fill(0, 0, 255)
+neo.show()
+ch.sleep(1500)
+
+neo.close()
+print("neopixel done")

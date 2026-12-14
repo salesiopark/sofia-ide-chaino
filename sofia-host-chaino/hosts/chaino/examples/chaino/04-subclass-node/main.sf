@@ -1,0 +1,24 @@
+-- Chaino 예제 04: ch.Chaino 클래스를 상속해 나만의 보드 제어 클래스 만들기
+import chaino as ch
+
+class StatusNode(ch.Chaino)
+    let label = ''
+
+    func init(label)
+        super.init()
+        self.label = label
+    end
+
+    func report()
+        let ok = self.ping()
+        let temp = self.tempC()
+        print("[{self.label}] who={self.who()} fw={self.getVersion()} ping={ok} temp={temp}C")
+    end
+end
+
+let node = StatusNode("Main-Master")
+node.report()
+ch.sleep(50)
+node.report()
+node.close()
+print("subclass node done")

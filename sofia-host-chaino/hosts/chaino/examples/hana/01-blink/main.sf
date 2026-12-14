@@ -1,0 +1,15 @@
+-- Chaino 예제 01: LED 깜빡이기 (GP15)
+import chaino as ch
+
+let hana = ch.Hana()
+print("Board:", hana.who(), "fw:", hana.getVersion())
+
+let led = hana.Pin(15, ch.OUT)
+for _ = 1, 50 do
+    led.write(true)
+    ch.sleep(500)
+    led.write(false)
+    ch.sleep(500)
+end
+led.close()
+print("blink done")

@@ -1,0 +1,12 @@
+{
+  "name": "sofia-ide-chaino",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Sofia Chaino 전용 IDE (Tauri v2 + Rust + Monaco)",
+  "scripts": {
+    "sync-assets": "node scripts/sync-assets.mjs",
+    "dev": "node scripts/cargo-run.mjs run",
+    "build": "node scripts/cargo-run.mjs build --release",
+    "test": "node scripts/cargo-run.mjs test -- --nocapture"
+  }
+}

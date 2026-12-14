@@ -1,0 +1,12 @@
+{
+  "repo": "salesiopark/sofia-host-chaino",
+  "platform": "win-x64",
+  "requires": "1.1.0",
+  "build": ["build.py", "--out", "{build}"],
+  "exclude": [
+    "release.json", ".gitignore", "LICENSE",
+    "tests.py", "doc/", "discussion/", "ide/core/test/",
+    "firmware/", "build/",
+    "build.py", "*.c", "*.h"
+  ]
+}

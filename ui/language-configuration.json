@@ -1,0 +1,80 @@
+{
+  "comments": {
+    "lineComment": "--",
+    "blockComment": [
+      "--[[",
+      "]]"
+    ]
+  },
+  "brackets": [
+    [
+      "{",
+      "}"
+    ],
+    [
+      "[",
+      "]"
+    ],
+    [
+      "(",
+      ")"
+    ]
+  ],
+  "autoClosingPairs": [
+    {
+      "open": "{",
+      "close": "}"
+    },
+    {
+      "open": "[",
+      "close": "]"
+    },
+    {
+      "open": "(",
+      "close": ")"
+    },
+    {
+      "open": "'",
+      "close": "'",
+      "notIn": [
+        "string",
+        "comment"
+      ]
+    },
+    {
+      "open": "\"",
+      "close": "\"",
+      "notIn": [
+        "string",
+        "comment"
+      ]
+    }
+  ],
+  "surroundingPairs": [
+    [
+      "{",
+      "}"
+    ],
+    [
+      "[",
+      "]"
+    ],
+    [
+      "(",
+      ")"
+    ],
+    [
+      "'",
+      "'"
+    ],
+    [
+      "\"",
+      "\""
+    ]
+  ],
+  "indentationRules": {
+    "increaseIndentPattern": "^\\s*((\\b(else|elseif|func|class|do)\\b((?!\\bend\\b).)*)|(\\b(if|while|for)\\b.*\\b(then|do)\\b((?!\\bend\\b).)*)|(.*\\bfunc\\s*\\([^)]*\\)((?!\\bend\\b).)*)|(.*\\{[^}\"']*))\\s*(--.*)?$",
+    "decreaseIndentPattern": "^\\s*((\\b(else|elseif|end)\\b)|(\\}))"
+  },
+  "wordPattern": "[A-Za-z_][A-Za-z0-9_]*"
+}

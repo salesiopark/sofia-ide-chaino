@@ -1,0 +1,17 @@
+-- Chaino 예제 02: I2C1 체인 스캔 및 연결된 슬레이브 노드 조회
+import chaino as ch
+
+let master = ch.Chaino()
+print("마스터 보드:", master.who(), "fw:", master.getVersion())
+
+let addrs = ch.scan()
+print("발견된 I2C 슬레이브 수:", len(addrs))
+
+for addr in addrs do
+    let node = ch.Chaino(addr)
+    print(" - 주소:", node.getAddr(), "이름:", node.who(), "버전:", node.getVersion(), "온도(C):", node.tempC())
+    node.close()
+end
+
+master.close()
+print("i2c scan done")

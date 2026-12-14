@@ -1,0 +1,177 @@
+/* Chaino toolbar status indicator & modal styles (inherits sofia-ide theme variables) */
+.chaino-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chaino-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.chaino-dot.dot-ok {
+  background: #3fb950;
+  box-shadow: 0 0 6px rgba(63, 185, 80, 0.7);
+}
+
+.chaino-dot.dot-slave {
+  background: #58a6ff;
+  box-shadow: 0 0 6px rgba(88, 166, 255, 0.7);
+}
+
+.chaino-dot.dot-bootsel {
+  background: #d29922;
+  box-shadow: 0 0 6px rgba(210, 153, 34, 0.7);
+}
+
+.chaino-dot.dot-warn {
+  background: #f0883e;
+}
+
+.chaino-dot.dot-off {
+  background: #6e7681;
+}
+
+.chaino-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 400px;
+}
+
+.chaino-banner {
+  padding: 10px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-line;
+  background: rgba(127, 127, 127, 0.14);
+  border-left: 4px solid #6e7681;
+}
+
+.chaino-banner.status-sofia {
+  border-left-color: #3fb950;
+}
+
+.chaino-banner.status-bootsel {
+  border-left-color: #d29922;
+}
+
+.chaino-banner.status-serial_other {
+  border-left-color: #f0883e;
+}
+
+.chaino-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.chaino-table th,
+.chaino-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid rgba(127, 127, 127, 0.2);
+  text-align: left;
+  vertical-align: top;
+}
+
+.chaino-table th {
+  width: 120px;
+  opacity: 0.75;
+  font-weight: 600;
+}
+
+.chaino-path {
+  font-size: 12px;
+  opacity: 0.8;
+  word-break: break-all;
+}
+
+.chaino-log {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.28);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  max-height: 160px;
+  overflow: auto;
+}
+
+.chaino-devices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.chaino-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.chaino-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.chaino-input {
+  padding: 4px 8px;
+  border-radius: 4px;
+  border: 1px solid rgba(127, 127, 127, 0.35);
+  background: rgba(0, 0, 0, 0.2);
+  color: inherit;
+  font-size: 12.5px;
+}
+
+.chaino-dev-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.chaino-dev-table th,
+.chaino-dev-table td {
+  padding: 4px 7px;
+  border-bottom: 1px solid rgba(127, 127, 127, 0.2);
+  text-align: left;
+  vertical-align: top;
+}
+
+.chaino-dev-table th {
+  opacity: 0.72;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.chaino-conf {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  white-space: nowrap;
+  background: rgba(127, 127, 127, 0.2);
+}
+
+.chaino-conf.conf-exact {
+  background: rgba(63, 185, 80, 0.2);
+  color: #3fb950;
+}
+
+.chaino-conf.conf-likely {
+  background: rgba(210, 153, 34, 0.2);
+  color: #d29922;
+}
+
+.chaino-conf.conf-ambiguous {
+  background: rgba(240, 136, 62, 0.2);
+  color: #f0883e;
+}

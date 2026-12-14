@@ -1,0 +1,12 @@
+src-tauri/target/
+src-tauri/gen/
+out/
+node_modules/
+ui/vendor/monaco/
+sofia-host-chaino/hosts/chaino/build/uf2-hana/
+sofia-host-chaino/hosts/chaino/build/uf2-pico/
+sofia-host-chaino/hosts/chaino/examples/**/build/
+**/__pycache__/
+*.pyc
+*.log
+*.lnk

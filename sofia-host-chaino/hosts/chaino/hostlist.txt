@@ -1,0 +1,8 @@
+class chaino.Adc parent= fields= methods=close:func(),init:func(oi),read:func()
+class chaino.Chaino parent= fields= methods=close:func(),getAddr:func(),getVersion:func(),init:func(|i),isLocal:func(),ping:func(),setAddr:func(i),tempC:func(),who:func()
+class chaino.Hana parent=chaino.Chaino fields= methods=Adc:func(i),Neopixel:func(ii|i),Pin:func(i|ib),Pwm:func(i|n),Tone:func(i),init:func(|i)
+class chaino.Neopixel parent= fields= methods=close:func(),fill:func(iii|i),get:func(i),getBrightness:func(),getCount:func(),init:func(oii|i),set:func(iiii|i),setBrightness:func(n),show:func()
+class chaino.Pin parent= fields= methods=close:func(),getMode:func(),init:func(oi|ib),onChange:func(|f),read:func(),setMode:func(i|b),toggle:func(),write:func(b)
+class chaino.Pwm parent= fields= methods=close:func(),getDuty:func(),getFreq:func(),init:func(oi|n),setDuty:func(n),setFreq:func(n)
+class chaino.Tone parent= fields= methods=close:func(),init:func(oi),play:func(n|i),stop:func()
+module chaino GRB:num,GRBW:num,IN:num,IN_PULL_DOWN:num,IN_PULL_UP:num,OUT:num,RGB:num,RGBW:num,memUsed:func(),micros:func(),millis:func(),note:func(s),poll:func(),scan:func(),sleep:func(n)

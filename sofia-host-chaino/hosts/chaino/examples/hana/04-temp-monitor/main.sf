@@ -1,0 +1,10 @@
+-- Chaino 예제 04: 온보드 온도 센서 및 ADC 읽기 (GP26)
+import chaino as ch
+
+let hana = ch.Hana()
+let adc = hana.Adc(26)
+
+print("Chip temp (C):", hana.tempC())
+print("ADC GP26 ratio:", adc.read())
+adc.close()
+print("temp monitor done")
