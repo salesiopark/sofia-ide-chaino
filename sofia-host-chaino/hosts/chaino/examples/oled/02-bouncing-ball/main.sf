@@ -1,32 +1,8 @@
--- Oled 예제 02: 내부 30FPS 자동 이동(setDx/setDy) 바운싱 볼 + 점수 표시
-import chaino as ch
 import oled
 
 let scr = oled.Oled()
-scr.setFps(30)
-
-scr.Rect(128, 64, nil).setLineColor(1).setXY(64, 32)
-scr.Text('BOUNCE', 1).setAnchor(0, 0).setXY(5, 4)
-let scoreTxt = scr.Text('0', 1).setAnchor(1, 0).setXY(123, 4)
-scr.Line(2, 14, 125, 14, 1)
-
--- 공은 OLED 펌웨어 내부 30FPS 루프가 스스로 이동시킵니다
-let ball = scr.Circle(4, 1).setXY(64, 38).setDx(52).setDy(34)
-
-let score = 0
-for _ = 1, 20 do
-    let x = ball.getX()
-    let y = ball.getY()
-    if x <= 6 or x >= 121 then
-        ball.setDx(-ball.getDx())
-        score = score + 1
-        scoreTxt.setText('{score}')
-    end
-    if y <= 19 or y >= 58 then
-        ball.setDy(-ball.getDy())
-    end
-    ch.sleep(30)
-end
-
+scr.setRotation(180)
+scr.setBg(0)
+scr.setInvert(true)
+sleep(5000)
 scr.close()
-print("oled bouncing ball done, score:", score)

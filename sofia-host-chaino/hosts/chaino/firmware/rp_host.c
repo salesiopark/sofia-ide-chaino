@@ -311,7 +311,7 @@ static void dispatch_pin_events(sf_Call *c) {
 
 static void rp_fn_sleep(sf_Call *c) {
     if (g_in_callback > 0) {
-        sf_error(c, "chaino.sleep cannot be called inside a Pin.onChange callback");
+        sf_error(c, "sleep cannot be called inside a Pin.onChange callback");
     }
     double ms = sf_num(c, 0);
     if (isnan(ms) || isinf(ms) || ms < 0.0 || ms > RP_SLEEP_MAX_MS) {
@@ -335,7 +335,7 @@ static void rp_fn_sleep(sf_Call *c) {
 
 static void rp_fn_poll(sf_Call *c) {
     if (g_in_callback > 0) {
-        sf_error(c, "chaino.poll cannot be called inside a Pin.onChange callback");
+        sf_error(c, "poll cannot be called inside a Pin.onChange callback");
     }
     dispatch_pin_events(c);
     chaino_oled_service(rp_hal_micros());
@@ -670,32 +670,31 @@ static void pin_release(sf_Call *c, ch_PinData *p) {
     }
 }
 
-static void rp_pin_init(sf_Call *c) {
+static void rp_pin_open_common(sf_Call *c, uint8_t addr, int pin_idx) {
     ch_PinData *p = (ch_PinData *)sf_data(c);
     if (!p) sf_error(c, "internal error: missing Pin data");
     if (p->state != RP_OBJ_UNINIT) sf_error(c, "Pin is already initialized");
 
-    ch_BoardData *b = extract_board_arg(c, 0, "Pin");
-    int64_t pin_i = sf_int(c, 1);
+    int64_t pin_i = sf_int(c, pin_idx);
     if (pin_i < 0 || pin_i >= (int64_t)RP_MAX_PINS) {
-        sf_error(c, "argument 1 of Pin: invalid GPIO pin %lld", (long long)pin_i);
+        sf_error(c, "argument %d of Pin: invalid GPIO pin %lld", pin_idx, (long long)pin_i);
     }
     uint8_t mode = RP_PIN_IN;
     int init_out = 0;
-    if (sf_nargs(c) >= 3 && !sf_isnil(c, 2)) {
-        mode = check_pin_mode(c, 2, sf_int(c, 2));
+    if (sf_nargs(c) >= pin_idx + 2 && !sf_isnil(c, pin_idx + 1)) {
+        mode = check_pin_mode(c, pin_idx + 1, sf_int(c, pin_idx + 1));
     }
-    if (sf_nargs(c) >= 4 && !sf_isnil(c, 3)) {
+    if (sf_nargs(c) >= pin_idx + 3 && !sf_isnil(c, pin_idx + 2)) {
         if (mode != RP_PIN_OUT) {
-            sf_argerror(c, 3, "initial value is only valid when mode is rpp.OUT");
+            sf_argerror(c, pin_idx + 2, "initial value is only valid when mode is rpp.OUT");
         }
-        init_out = sf_bool(c, 3) ? 1 : 0;
+        init_out = sf_bool(c, pin_idx + 2) ? 1 : 0;
     }
 
     int self_ref = sf_ref(sf_state(c), sf_self(c));
     if (self_ref == 0) sf_error(c, "out of memory");
 
-    if (b->addr == 0) {
+    if (addr == 0) {
         char err[128];
         if (chaino_dev_pin_open((uint32_t)pin_i, mode, init_out, err, sizeof(err)) != 0) {
             sf_unref(sf_state(c), self_ref);
@@ -705,20 +704,32 @@ static void rp_pin_init(sf_Call *c) {
     } else {
         uint8_t pl[3] = { (uint8_t)pin_i, mode, (uint8_t)init_out };
         char err[128];
-        if (chaino_master_rpc(b->addr, CH_OP_PIN_OPEN, g_vm_session_id,
+        if (chaino_master_rpc(addr, CH_OP_PIN_OPEN, g_vm_session_id,
                               pl, 3, NULL, 0u, err, sizeof(err)) != 0) {
             sf_unref(sf_state(c), self_ref);
             sf_error(c, "%s", err);
         }
-        remote_dev_inc(b->addr);
+        remote_dev_inc(addr);
     }
 
     p->magic = CH_MAGIC_PIN;
-    p->addr = b->addr;
+    p->addr = addr;
     p->pin = (uint8_t)pin_i;
     p->self_ref = self_ref;
     p->cb_ref = 0;
     p->state = RP_OBJ_ACTIVE;
+}
+
+static void rp_pin_init(sf_Call *c) {
+    ch_PinData *p = (ch_PinData *)sf_data(c);
+    if (!p) sf_error(c, "internal error: missing Pin data");
+    if (p->state != RP_OBJ_UNINIT) sf_error(c, "Pin is already initialized");
+    ch_BoardData *b = extract_board_arg(c, 0, "Pin");
+    rp_pin_open_common(c, b->addr, 1);
+}
+
+static void rp_pin_init_local(sf_Call *c) {
+    rp_pin_open_common(c, 0u, 0);
 }
 
 static void rp_pin_read(sf_Call *c) {
@@ -877,21 +888,20 @@ static void adc_release(sf_Call *c, ch_AdcData *a) {
     }
 }
 
-static void rp_adc_init(sf_Call *c) {
+static void rp_adc_open_common(sf_Call *c, uint8_t addr, int pin_idx) {
     ch_AdcData *a = (ch_AdcData *)sf_data(c);
     if (!a) sf_error(c, "internal error: missing Adc data");
     if (a->state != RP_OBJ_UNINIT) sf_error(c, "Adc is already initialized");
 
-    ch_BoardData *b = extract_board_arg(c, 0, "Adc");
-    int64_t pin_i = sf_int(c, 1);
+    int64_t pin_i = sf_int(c, pin_idx);
     if (pin_i < 0 || pin_i >= (int64_t)RP_MAX_PINS) {
-        sf_error(c, "argument 1 of Adc: invalid ADC pin %lld", (long long)pin_i);
+        sf_error(c, "argument %d of Adc: invalid ADC pin %lld", pin_idx, (long long)pin_i);
     }
 
     int self_ref = sf_ref(sf_state(c), sf_self(c));
     if (self_ref == 0) sf_error(c, "out of memory");
 
-    if (b->addr == 0) {
+    if (addr == 0) {
         char err[128];
         if (chaino_dev_adc_open((uint32_t)pin_i, err, sizeof(err)) != 0) {
             sf_unref(sf_state(c), self_ref);
@@ -900,19 +910,31 @@ static void rp_adc_init(sf_Call *c) {
     } else {
         uint8_t pl[1] = { (uint8_t)pin_i };
         char err[128];
-        if (chaino_master_rpc(b->addr, CH_OP_ADC_OPEN, g_vm_session_id,
+        if (chaino_master_rpc(addr, CH_OP_ADC_OPEN, g_vm_session_id,
                               pl, 1, NULL, 0u, err, sizeof(err)) != 0) {
             sf_unref(sf_state(c), self_ref);
             sf_error(c, "%s", err);
         }
-        remote_dev_inc(b->addr);
+        remote_dev_inc(addr);
     }
 
     a->magic = CH_MAGIC_ADC;
-    a->addr = b->addr;
+    a->addr = addr;
     a->pin = (uint8_t)pin_i;
     a->self_ref = self_ref;
     a->state = RP_OBJ_ACTIVE;
+}
+
+static void rp_adc_init(sf_Call *c) {
+    ch_AdcData *a = (ch_AdcData *)sf_data(c);
+    if (!a) sf_error(c, "internal error: missing Adc data");
+    if (a->state != RP_OBJ_UNINIT) sf_error(c, "Adc is already initialized");
+    ch_BoardData *b = extract_board_arg(c, 0, "Adc");
+    rp_adc_open_common(c, b->addr, 1);
+}
+
+static void rp_adc_init_local(sf_Call *c) {
+    rp_adc_open_common(c, 0u, 0);
 }
 
 static void rp_adc_read(sf_Call *c) {
@@ -972,28 +994,27 @@ static void pwm_release(sf_Call *c, ch_PwmData *p) {
     }
 }
 
-static void rp_pwm_init(sf_Call *c) {
+static void rp_pwm_open_common(sf_Call *c, uint8_t addr, int pin_idx) {
     ch_PwmData *p = (ch_PwmData *)sf_data(c);
     if (!p) sf_error(c, "internal error: missing Pwm data");
     if (p->state != RP_OBJ_UNINIT) sf_error(c, "Pwm is already initialized");
 
-    ch_BoardData *b = extract_board_arg(c, 0, "Pwm");
-    int64_t pin_i = sf_int(c, 1);
+    int64_t pin_i = sf_int(c, pin_idx);
     if (pin_i < 0 || pin_i >= (int64_t)RP_MAX_PINS) {
-        sf_error(c, "argument 1 of Pwm: invalid PWM pin %lld", (long long)pin_i);
+        sf_error(c, "argument %d of Pwm: invalid PWM pin %lld", pin_idx, (long long)pin_i);
     }
     double freq = RP_PWM_DEF_FREQ;
-    if (sf_nargs(c) >= 3 && !sf_isnil(c, 2)) {
-        freq = sf_num(c, 2);
+    if (sf_nargs(c) >= pin_idx + 2 && !sf_isnil(c, pin_idx + 1)) {
+        freq = sf_num(c, pin_idx + 1);
         if (isnan(freq) || isinf(freq) || freq < RP_PWM_MIN_FREQ || freq > RP_PWM_MAX_FREQ) {
-            sf_error(c, "argument 2 of Pwm: frequency must be from %g to %g Hz", RP_PWM_MIN_FREQ, RP_PWM_MAX_FREQ);
+            sf_error(c, "argument %d of Pwm: frequency must be from %g to %g Hz", pin_idx + 1, RP_PWM_MIN_FREQ, RP_PWM_MAX_FREQ);
         }
     }
 
     int self_ref = sf_ref(sf_state(c), sf_self(c));
     if (self_ref == 0) sf_error(c, "out of memory");
 
-    if (b->addr == 0) {
+    if (addr == 0) {
         char err[128];
         if (chaino_dev_pwm_open((uint32_t)pin_i, freq, err, sizeof(err)) != 0) {
             sf_unref(sf_state(c), self_ref);
@@ -1004,19 +1025,31 @@ static void rp_pwm_init(sf_Call *c) {
         pl[0] = (uint8_t)pin_i;
         chaino_put_f64(pl + 1, freq);
         char err[128];
-        if (chaino_master_rpc(b->addr, CH_OP_PWM_OPEN, g_vm_session_id,
+        if (chaino_master_rpc(addr, CH_OP_PWM_OPEN, g_vm_session_id,
                               pl, 9, NULL, 0u, err, sizeof(err)) != 0) {
             sf_unref(sf_state(c), self_ref);
             sf_error(c, "%s", err);
         }
-        remote_dev_inc(b->addr);
+        remote_dev_inc(addr);
     }
 
     p->magic = CH_MAGIC_PWM;
-    p->addr = b->addr;
+    p->addr = addr;
     p->pin = (uint8_t)pin_i;
     p->self_ref = self_ref;
     p->state = RP_OBJ_ACTIVE;
+}
+
+static void rp_pwm_init(sf_Call *c) {
+    ch_PwmData *p = (ch_PwmData *)sf_data(c);
+    if (!p) sf_error(c, "internal error: missing Pwm data");
+    if (p->state != RP_OBJ_UNINIT) sf_error(c, "Pwm is already initialized");
+    ch_BoardData *b = extract_board_arg(c, 0, "Pwm");
+    rp_pwm_open_common(c, b->addr, 1);
+}
+
+static void rp_pwm_init_local(sf_Call *c) {
+    rp_pwm_open_common(c, 0u, 0);
 }
 
 static void rp_pwm_setduty(sf_Call *c) {
@@ -1123,31 +1156,30 @@ static void neo_release(sf_Call *c, ch_NeoData *n) {
     }
 }
 
-static void rp_neo_init(sf_Call *c) {
+static void rp_neo_open_common(sf_Call *c, uint8_t addr, int pin_idx) {
     ch_NeoData *n = (ch_NeoData *)sf_data(c);
     if (!n) sf_error(c, "internal error: missing Neopixel data");
     if (n->state != RP_OBJ_UNINIT) sf_error(c, "Neopixel is already initialized");
 
-    ch_BoardData *b = extract_board_arg(c, 0, "Neopixel");
-    int64_t pin_i = sf_int(c, 1);
+    int64_t pin_i = sf_int(c, pin_idx);
     if (pin_i < 0 || pin_i >= (int64_t)RP_MAX_PINS) {
-        sf_error(c, "argument 1 of Neopixel: invalid GPIO pin %lld", (long long)pin_i);
+        sf_error(c, "argument %d of Neopixel: invalid GPIO pin %lld", pin_idx, (long long)pin_i);
     }
-    int64_t count_i = sf_int(c, 2);
-    int64_t max_cnt = (b->addr == 0) ? (int64_t)RP_NEO_MAX_LEDS : (int64_t)CH_REMOTE_NEO_MAX;
+    int64_t count_i = sf_int(c, pin_idx + 1);
+    int64_t max_cnt = (addr == 0) ? (int64_t)RP_NEO_MAX_LEDS : (int64_t)CH_REMOTE_NEO_MAX;
     if (count_i < 1 || count_i > max_cnt) {
-        sf_error(c, "argument 2 of Neopixel: LED count must be from 1 to %lld", (long long)max_cnt);
+        sf_error(c, "argument %d of Neopixel: LED count must be from 1 to %lld", pin_idx + 1, (long long)max_cnt);
     }
     uint8_t order = RP_NEO_GRB;
-    if (sf_nargs(c) >= 4 && !sf_isnil(c, 3)) {
-        order = check_neo_order(c, 3, sf_int(c, 3));
+    if (sf_nargs(c) >= pin_idx + 3 && !sf_isnil(c, pin_idx + 2)) {
+        order = check_neo_order(c, pin_idx + 2, sf_int(c, pin_idx + 2));
     }
 
     int self_ref = sf_ref(sf_state(c), sf_self(c));
     if (self_ref == 0) sf_error(c, "out of memory");
 
     uint8_t slot_idx = 0;
-    if (b->addr == 0) {
+    if (addr == 0) {
         char err[128];
         if (chaino_dev_neo_open((uint32_t)pin_i, (uint16_t)count_i, order,
                                 &slot_idx, err, sizeof(err)) != 0) {
@@ -1161,17 +1193,17 @@ static void rp_neo_init(sf_Call *c) {
         pl[3] = order;
         ch_Frame resp;
         char err[128];
-        if (chaino_master_rpc(b->addr, CH_OP_NEO_OPEN, g_vm_session_id,
+        if (chaino_master_rpc(addr, CH_OP_NEO_OPEN, g_vm_session_id,
                               pl, 4, &resp, 0u, err, sizeof(err)) != 0) {
             sf_unref(sf_state(c), self_ref);
             sf_error(c, "%s", err);
         }
         slot_idx = (resp.len >= 1) ? resp.payload[0] : 0u;
-        remote_dev_inc(b->addr);
+        remote_dev_inc(addr);
     }
 
     n->magic = CH_MAGIC_NEO;
-    n->addr = b->addr;
+    n->addr = addr;
     n->slot_idx = slot_idx;
     n->order = order;
     n->bpp = (order == RP_NEO_GRBW || order == RP_NEO_RGBW) ? 4u : 3u;
@@ -1180,6 +1212,18 @@ static void rp_neo_init(sf_Call *c) {
     memset(n->remote_pixels, 0, sizeof(n->remote_pixels));
     n->self_ref = self_ref;
     n->state = RP_OBJ_ACTIVE;
+}
+
+static void rp_neo_init(sf_Call *c) {
+    ch_NeoData *n = (ch_NeoData *)sf_data(c);
+    if (!n) sf_error(c, "internal error: missing Neopixel data");
+    if (n->state != RP_OBJ_UNINIT) sf_error(c, "Neopixel is already initialized");
+    ch_BoardData *b = extract_board_arg(c, 0, "Neopixel");
+    rp_neo_open_common(c, b->addr, 1);
+}
+
+static void rp_neo_init_local(sf_Call *c) {
+    rp_neo_open_common(c, 0u, 0);
 }
 
 static void rp_neo_set(sf_Call *c) {
@@ -1366,21 +1410,20 @@ static void tone_release(sf_Call *c, ch_ToneData *t) {
     }
 }
 
-static void ch_tone_init(sf_Call *c) {
+static void ch_tone_open_common(sf_Call *c, uint8_t addr, int pin_idx) {
     ch_ToneData *t = (ch_ToneData *)sf_data(c);
     if (!t) sf_error(c, "internal error: missing Tone data");
     if (t->state != RP_OBJ_UNINIT) sf_error(c, "Tone is already initialized");
 
-    ch_BoardData *b = extract_board_arg(c, 0, "Tone");
-    int64_t pin_i = sf_int(c, 1);
+    int64_t pin_i = sf_int(c, pin_idx);
     if (pin_i < 0 || pin_i >= (int64_t)RP_MAX_PINS) {
-        sf_error(c, "argument 1 of Tone: invalid Tone pin %lld", (long long)pin_i);
+        sf_error(c, "argument %d of Tone: invalid Tone pin %lld", pin_idx, (long long)pin_i);
     }
 
     int self_ref = sf_ref(sf_state(c), sf_self(c));
     if (self_ref == 0) sf_error(c, "out of memory");
 
-    if (b->addr == 0) {
+    if (addr == 0) {
         char err[128];
         if (chaino_dev_tone_open((uint32_t)pin_i, err, sizeof(err)) != 0) {
             sf_unref(sf_state(c), self_ref);
@@ -1389,19 +1432,31 @@ static void ch_tone_init(sf_Call *c) {
     } else {
         uint8_t pl[1] = { (uint8_t)pin_i };
         char err[128];
-        if (chaino_master_rpc(b->addr, CH_OP_TONE_OPEN, g_vm_session_id,
+        if (chaino_master_rpc(addr, CH_OP_TONE_OPEN, g_vm_session_id,
                               pl, 1, NULL, 0u, err, sizeof(err)) != 0) {
             sf_unref(sf_state(c), self_ref);
             sf_error(c, "%s", err);
         }
-        remote_dev_inc(b->addr);
+        remote_dev_inc(addr);
     }
 
     t->magic = CH_MAGIC_TONE;
-    t->addr = b->addr;
+    t->addr = addr;
     t->pin = (uint8_t)pin_i;
     t->self_ref = self_ref;
     t->state = RP_OBJ_ACTIVE;
+}
+
+static void ch_tone_init(sf_Call *c) {
+    ch_ToneData *t = (ch_ToneData *)sf_data(c);
+    if (!t) sf_error(c, "internal error: missing Tone data");
+    if (t->state != RP_OBJ_UNINIT) sf_error(c, "Tone is already initialized");
+    ch_BoardData *b = extract_board_arg(c, 0, "Tone");
+    ch_tone_open_common(c, b->addr, 1);
+}
+
+static void ch_tone_init_local(sf_Call *c) {
+    ch_tone_open_common(c, 0u, 0);
 }
 
 static void ch_tone_play(sf_Call *c) {

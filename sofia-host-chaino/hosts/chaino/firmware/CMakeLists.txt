@@ -9,7 +9,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 
 option(CH_BOARD_HANA "Build Chaino_Hana v1 board profile (RP2040-Zero, GP8 M/S, GP16 NeoPixel, GP29 ADC3)" OFF)
 option(CH_BOARD_OLED "Build Chaino_Oled v1 board profile (RP2040-Zero + 1.3in SPI0 SH1106 OLED)" OFF)
-option(CH_OLED_SSD1306 "Use SSD1306 column offset 0 instead of SH1106 offset 2" OFF)
+option(CH_OLED_SSD1306 "Use SSD1306 power setup and column offset 0 instead of SH1106 offset 2" OFF)
 
 pico_sdk_init()
 

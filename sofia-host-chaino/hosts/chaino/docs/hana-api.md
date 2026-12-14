@@ -19,7 +19,6 @@
 `hana.Hana`는 `rpp.Rp2040`과 `chaino.Chaino`의 모든 메서드(`who`, `getVersion`, `getAddr`, `isLocal`, `ping`, `tempC`, `setAddr`, `close`)를 그대로 상속합니다.
 
 ```sofia
-import chaino as ch
 import hana
 
 let board  = hana.Hana()        -- 로컬 마스터 Hana 보드
@@ -34,7 +33,7 @@ let remote = hana.Hana(0x41)    -- I²C 주소 0x41의 원격 슬레이브 Hana 
 | `board.Neopixel(pin, count [, order])` | `rpp.Neopixel` | WS2812/NeoPixel 스트립 생성 (`order` 기본값: `hana.GRB`). |
 | `board.Tone(pin)` | `rpp.Tone` | 피에조 부저/음정 재생기 생성 (해당 PWM 슬라이스 독점). |
 
-> 상수 `OUT`, `IN`, `IN_PULL_UP`, `IN_PULL_DOWN`, `GRB`, `RGB`, `GRBW`, `RGBW`는 `hana.*`와 `rpp.*` 양쪽에서 동일하게 사용할 수 있습니다.
+> 상수 `OUT`, `IN`, `IN_PULL_UP`, `IN_PULL_DOWN`, `GRB`, `RGB`, `GRBW`, `RGBW`와 로컬 전용 기본 클래스 `Pin`, `Adc`, `Pwm`, `Neopixel`, `Tone`은 `import` 없이 전역으로도 바로 사용할 수 있으며, `hana.*`·`rpp.*` 별칭도 계속 호환됩니다.
 
 ---
 
@@ -119,7 +118,7 @@ let remote = hana.Hana(0x41)    -- I²C 주소 0x41의 원격 슬레이브 Hana 
 ## 8. 종합 예제 (LED + NeoPixel + 부저)
 
 ```sofia
-import chaino as ch
+import chaino (note)
 import hana
 
 let board = hana.Hana()
@@ -131,8 +130,8 @@ neo.setBrightness(0.25)
 led.write(true)
 neo.fill(0, 180, 255)
 neo.show()
-bz.play(ch.note('도'), 120)
-ch.sleep(200)
+bz.play(note('도'), 120)
+sleep(200)
 
 led.write(false)
 bz.close()

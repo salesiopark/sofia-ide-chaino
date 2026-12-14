@@ -1,3 +1,8 @@
+class Adc parent= fields= methods=close:func(),init:func(i),read:func()
+class Neopixel parent= fields= methods=close:func(),fill:func(iii|i),get:func(i),getBrightness:func(),getCount:func(),init:func(ii|i),set:func(iiii|i),setBrightness:func(n),show:func()
+class Pin parent= fields= methods=close:func(),getMode:func(),init:func(i|ib),onChange:func(|f),read:func(),setMode:func(i|b),toggle:func(),write:func(b)
+class Pwm parent= fields= methods=close:func(),getDuty:func(),getFreq:func(),init:func(i|n),setDuty:func(n),setFreq:func(n)
+class Tone parent= fields= methods=close:func(),init:func(i),play:func(n|i),stop:func()
 class chaino.Chaino parent= fields= methods=close:func(),getAddr:func(),getVersion:func(),init:func(|i),isLocal:func(),ping:func(),setAddr:func(i),tempC:func(),who:func()
 class hana.Hana parent=rpp.Rp2040 fields= methods=init:func(|i)
 class oled.Circle parent=oled.Shape fields= methods=getRadius:func(),init:func(oi|a),setRadius:func(i)
@@ -11,14 +16,27 @@ class oled.Rect parent=oled.Shape fields= methods=init:func(oii|a),setHeight:fun
 class oled.RoundRect parent=oled.Shape fields= methods=getCornerRadius:func(),init:func(oii|a),setCornerRadius:func(i),setHeight:func(i),setWidth:func(i)
 class oled.Shape parent=oled.Display fields= methods=getColor:func(),getHeight:func(),getLineColor:func(),getLineWidth:func(),getPoints:func(),getWidth:func(),init:func(ol|a),setColor:func(a),setLineColor:func(a),setLineWidth:func(i),setPoints:func(l)
 class oled.Text parent=oled.Display fields= methods=getColor:func(),getFont:func(),getFontSize:func(),getHeight:func(),getLineSpacing:func(),getText:func(),getWidth:func(),init:func(os|a),setColor:func(a),setFont:func(s|i),setFontSize:func(i),setLineSpacing:func(i),setText:func(s),setWidth:func(|i)
-class rpp.Adc parent= fields= methods=close:func(),init:func(oi),read:func()
-class rpp.Neopixel parent= fields= methods=close:func(),fill:func(iii|i),get:func(i),getBrightness:func(),getCount:func(),init:func(oii|i),set:func(iiii|i),setBrightness:func(n),show:func()
-class rpp.Pin parent= fields= methods=close:func(),getMode:func(),init:func(oi|ib),onChange:func(|f),read:func(),setMode:func(i|b),toggle:func(),write:func(b)
-class rpp.Pwm parent= fields= methods=close:func(),getDuty:func(),getFreq:func(),init:func(oi|n),setDuty:func(n),setFreq:func(n)
+class rpp.Adc parent=Adc fields= methods=init:func(oi)
+class rpp.Neopixel parent=Neopixel fields= methods=init:func(oii|i)
+class rpp.Pin parent=Pin fields= methods=init:func(oi|ib)
+class rpp.Pwm parent=Pwm fields= methods=init:func(oi|n)
 class rpp.Rp2040 parent=chaino.Chaino fields= methods=Adc:func(i),Neopixel:func(ii|i),Pin:func(i|ib),Pwm:func(i|n),Tone:func(i),init:func(|i)
 class rpp.Rp2350 parent=chaino.Chaino fields= methods=Adc:func(i),Neopixel:func(ii|i),Pin:func(i|ib),Pwm:func(i|n),Tone:func(i),init:func(|i)
-class rpp.Tone parent= fields= methods=close:func(),init:func(oi),play:func(n|i),stop:func()
+class rpp.Tone parent=Tone fields= methods=init:func(oi)
+func memUsed 
+func micros 
+func millis 
+func poll 
+func sleep n
 module chaino memUsed:func(),micros:func(),millis:func(),note:func(s),poll:func(),scan:func(),sleep:func(n)
 module hana GRB:num,GRBW:num,IN:num,IN_PULL_DOWN:num,IN_PULL_UP:num,OUT:num,RGB:num,RGBW:num
 module oled OFF:num,ON:num
 module rpp GRB:num,GRBW:num,IN:num,IN_PULL_DOWN:num,IN_PULL_UP:num,OUT:num,RGB:num,RGBW:num
+value GRB:num
+value GRBW:num
+value IN:num
+value IN_PULL_DOWN:num
+value IN_PULL_UP:num
+value OUT:num
+value RGB:num
+value RGBW:num

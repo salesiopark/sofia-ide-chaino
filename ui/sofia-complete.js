@@ -335,13 +335,13 @@
     if (d && api.modules[d.module] && api.modules[d.module].classes[d.name]) {
       return { module: d.module, name: d.name };
     }
+    if (api.classes && api.classes[b[0]]) {
+      return { module: null, name: b[0] };
+    }
     return hostBaseOf(api, info, b[0], seen);
   }
 
   function returnsOf(name) {
-    if (name === 'Pin' || name === 'Adc' || name === 'Pwm' || name === 'Neopixel' || name === 'Tone') {
-      return name;
-    }
     if (name === 'addTimer') {
       return 'Timer';
     }
@@ -351,7 +351,9 @@
     return 'self';
   }
 
-  const classOf = (api, t) => (t && t.module && api.modules[t.module] ? api.modules[t.module].classes[t.name] : null);
+  const classOf = (api, t) => (!t ? null
+    : t.module ? (api.modules[t.module] ? api.modules[t.module].classes[t.name] : null)
+    : (api.classes ? api.classes[t.name] : null));
 
   // The value of a chain, as far as it is known:
   //   { kind: 'module', module }              a module (px, math, j)
@@ -387,6 +389,8 @@
         : m.functions[d.name] ? { kind: 'fn', module: d.module, name: d.name } : null;
     } else if (info.classes[id]) {
       t = { kind: 'userclass', name: id };
+    } else if (api.classes && api.classes[id]) {
+      t = { kind: 'hostclass', module: null, name: id };
     } else if (api.basic[id]) {
       t = { kind: 'fn', module: null, name: id };
     } else if (api.globals[id]) {
@@ -416,6 +420,10 @@
               t = { kind: 'obj', module: rMod, name: rCls };
               continue;
             }
+          }
+          if (f && typeof f.returns === 'string' && api.classes && api.classes[f.returns]) {
+            t = { kind: 'obj', module: null, name: f.returns };
+            continue;
           }
           const r = returnsOf(t.name);
           t = r === 'self' ? t.of : r ? { kind: 'obj', module: t.of.module, name: r } : null;
@@ -525,6 +533,10 @@
     }
     if (v.kind === 'colonfn') {
       return api.colon[v.type][v.name];
+    }
+    if (v.kind === 'method') {
+      const c = classOf(api, v.owner);
+      return c && c.methods ? c.methods[v.name] : null;
     }
     return null;
   }
@@ -638,7 +650,10 @@
       items.push({ name: n, kind: 'function', fn: f, title: n });
     }
     for (const [n, g] of Object.entries(api.globals)) {
-      items.push({ name: n, kind: 'variable', doc: g.doc, type: g.type });
+      items.push({ name: n, kind: g.kind === 'constant' ? 'constant' : 'variable', doc: g.doc, type: g.type });
+    }
+    for (const [n, c] of Object.entries(api.classes || {})) {
+      items.push({ name: n, kind: 'class', fn: c.init, doc: c.doc, parent: c.parent, title: n });
     }
     for (const [n, mod] of Object.entries(api.modules)) {
       if (mod.preloaded && info.aliases[n] === undefined) {
@@ -714,7 +729,8 @@
     }
     if (v.kind === 'hostclass') {
       const c = classOf(api, v);
-      return { title: `${api.modules[v.module].prefix || v.module}.${v.name}`, fn: c.init, doc: c.doc };
+      const prefix = v.module ? `${api.modules[v.module].prefix || v.module}.` : '';
+      return { title: `${prefix}${v.name}`, fn: c.init, doc: c.doc };
     }
     if (v.kind === 'method') {
       return { title: `${v.owner.name}.${v.name}`, fn: classOf(api, v.owner).methods[v.name] };
@@ -947,7 +963,9 @@
           return { range, contents: [{ value: `${word.word}: **${what}**` }] };
         }
         if (v && v.kind === 'value' && chain === word.word) {
-          return { range, contents: [{ value: `${word.word}: ${KIND_WORD[v.type] || v.type}` }] };
+          const g = api.globals && api.globals[word.word];
+          const head = `${word.word}: ${KIND_WORD[v.type] || v.type}`;
+          return { range, contents: [{ value: g && g.doc ? `${head}\n\n${g.doc}` : head }] };
         }
         return null;
       },
@@ -958,7 +976,7 @@
   //   joinApis(std, [{ module: 'pixel', prefix: 'px', api }, …])   (a list: one entry for each host module)  api: { functions, constants, classes } (null: none came)
   function joinApis(std, hosts) {
     const api = { modules: Object.assign({}, std ? std.modules : {}), colon: std ? std.colon : {}, basic: std ? std.basic : {},
-      globals: std ? std.globals : {} };
+      globals: std ? std.globals : {}, classes: std && std.classes ? Object.assign({}, std.classes) : {} };
     const list = Array.isArray(hosts) ? hosts : [];
     for (const h of list) {
       if (h && h.api && h.module) {

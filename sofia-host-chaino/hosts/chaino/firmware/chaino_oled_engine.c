@@ -222,6 +222,7 @@ static ch_OledConfig g_cfg = { CH_OLED_DEFAULT_FPS, CH_OLED_COL_OFF, 0xCFu, CH_O
 static uint8_t    g_fb_curr[CH_OLED_FB_BYTES];
 static uint8_t    g_fb_prev[CH_OLED_FB_BYTES];
 static uint8_t    g_dirty = 1u;
+static uint8_t    g_force_refresh = 1u;
 static uint8_t    g_pending_pages = 0u;
 static uint8_t    g_hw_ready = 0u;
 static uint8_t    g_boot_addr = CH_I2C_ADDR_DEFAULT;
@@ -858,7 +859,7 @@ static void render_scene_and_diff(void) {
     uint8_t diff_mask = 0u;
     for (uint8_t p = 0u; p < CH_OLED_PAGES; p++) {
         size_t off = (size_t)p * CH_OLED_WIDTH;
-        if (memcmp(g_fb_curr + off, g_fb_prev + off, CH_OLED_WIDTH) != 0) {
+        if (g_force_refresh || memcmp(g_fb_curr + off, g_fb_prev + off, CH_OLED_WIDTH) != 0) {
             diff_mask |= (uint8_t)(1u << p);
         }
     }
@@ -867,6 +868,7 @@ static void render_scene_and_diff(void) {
         g_pending_pages |= diff_mask;
         g_frame_count++;
     }
+    g_force_refresh = 0u;
     g_dirty = 0u;
 }
 
@@ -918,7 +920,7 @@ void chaino_oled_boot_init(uint8_t active_addr, int is_slave) {
     if (!g_hw_ready) {
         g_hw_ready = (rp_hal_oled_hw_init() == 0) ? 1u : 0u;
     }
-    memset(g_fb_prev, 0xAA, sizeof(g_fb_prev)); /* force full first-frame push */
+    g_force_refresh = 1u;
     chaino_oled_reset(1);
     chaino_oled_flush(rp_hal_micros());
 }
@@ -951,7 +953,7 @@ void chaino_oled_reset(int show_idle_banner) {
 void chaino_oled_open(void) {
     if (!g_hw_ready) {
         g_hw_ready = (rp_hal_oled_hw_init() == 0) ? 1u : 0u;
-        memset(g_fb_prev, 0xAA, sizeof(g_fb_prev));
+        g_force_refresh = 1u;
     }
     g_idle_banner_mode = 0u;
     g_last_tick_us = rp_hal_micros();
@@ -1052,7 +1054,8 @@ int chaino_oled_config(uint8_t mask, const ch_OledConfig *in_cfg, ch_OledConfig 
             else g_cfg.flags &= (uint8_t)~CH_OLED_FLAG_ROT180;
             if (g_hw_ready) rp_hal_oled_hw_set_rotation((g_cfg.flags & CH_OLED_FLAG_ROT180) != 0u);
             g_dirty = 1u;
-            memset(g_fb_prev, 0xAA, sizeof(g_fb_prev)); /* force full refresh after flip */
+            /* Every byte pattern is valid image data, including alternating rows (0xAA). */
+            g_force_refresh = 1u;
         }
         if (mask & CH_OLED_CFG_POWER) {
             if (in_cfg->flags & CH_OLED_FLAG_POWER) g_cfg.flags |= CH_OLED_FLAG_POWER;

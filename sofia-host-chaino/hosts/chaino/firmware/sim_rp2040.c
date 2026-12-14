@@ -40,7 +40,7 @@
 #include "rp_proto.h"
 #include "rp_seed.h"
 
-#define RP_FW_VERSION       "0.4.0-sim"
+#define RP_FW_VERSION       CH_FW_VERSION "-sim"
 #define RP_MAX_LOADABLE_SFC (80u * 1024u)
 
 /* ---------------- Platform primitives ---------------- */
@@ -343,6 +343,20 @@ void rp_hal_gpio_write(uint32_t pin, int value) {
 int rp_hal_gpio_irq_enable(uint32_t pin, int enable) {
     if (pin >= 30u) return -1;
     g_gpio_irq[pin] = enable ? 1u : 0u;
+    if (enable) {
+        const char *pulse = getenv("SOFIA_SIM_PIN_PULSE");
+        if (pulse && pulse[0] && (uint32_t)atoi(pulse) == pin) {
+            uint32_t next = (g_ev_head + 1u) & 63u;
+            if (next != g_ev_tail) {
+                g_ev_ring[g_ev_head].pin = (uint8_t)pin;
+                g_ev_ring[g_ev_head].events = RP_EDGE_FALL;
+                g_ev_ring[g_ev_head].level = 0u;
+                g_ev_ring[g_ev_head].pad = 0u;
+                g_ev_ring[g_ev_head].gen = g_isr_pin_gen[pin];
+                g_ev_head = next;
+            }
+        }
+    }
     return 0;
 }
 void rp_hal_gpio_set_gen(uint32_t pin, uint32_t gen) {

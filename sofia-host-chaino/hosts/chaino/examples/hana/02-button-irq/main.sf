@@ -1,5 +1,4 @@
 -- Chaino 예제 02: 버튼 인터럽트 (GP14 입력 풀업 -> GP15 LED 토글)
-import chaino as ch
 import hana
 
 let board = hana.Hana()
@@ -14,7 +13,7 @@ btn.onChange(func(level)
 end)
 
 print("Waiting for button on GP14...")
-ch.sleep(300)
+sleep(300)
 btn.close()
 led.close()
 print("button irq done")

@@ -31,7 +31,7 @@ extern void rp_hal_cyw43_mark_ready(int ok);
 #include "rp_host.h"
 #include "rp_proto.h"
 
-#define RP_FW_VERSION       "0.4.0"
+#define RP_FW_VERSION       CH_FW_VERSION
 #define RP_MAX_LOADABLE_SFC (80u * 1024u)
 #define RP_WDT_TIMEOUT_MS   4000u
 #define RP_STOP_WDT_MS      1500u

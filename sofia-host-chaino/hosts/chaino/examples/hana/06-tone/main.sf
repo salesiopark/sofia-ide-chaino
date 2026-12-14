@@ -1,5 +1,5 @@
 -- Chaino 예제 06: 부저 멜로디 (Tone + note, GP28)
-import chaino as ch
+import chaino (note)
 import hana
 
 let board = hana.Hana()
@@ -7,8 +7,8 @@ let bz = board.Tone(28)
 
 let melody = {'도', '레', '미', '파', '솔', '라', '시', '도5'}
 for n in melody do
-    bz.play(ch.note(n), 40)
-    ch.sleep(50)
+    bz.play(note(n), 40)
+    sleep(50)
 end
 bz.stop()
 bz.close()

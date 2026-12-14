@@ -888,8 +888,11 @@ int rp_hal_oled_hw_init(void) {
         0xA8u, 0x3Fu,/* Multiplex ratio = 64 */
         0xD3u, 0x00u,/* Display offset = 0 */
         0x40u,       /* Display start line = 0 */
-        0xADu, 0x8Bu,/* DC-DC ON (SH1106; benign on SSD1306) */
-        0x8Du, 0x14u,/* Charge pump ON (SSD1306; benign on SH1106) */
+#ifdef CH_OLED_SSD1306
+        0x8Du, 0x14u,/* SSD1306 charge pump ON */
+#else
+        0xADu, 0x8Bu,/* SH1106 DC-DC ON */
+#endif
         0xA1u,       /* Segment remap (normal 0 deg) */
         0xC8u,       /* COM scan direction remapped (normal 0 deg) */
         0xDAu, 0x12u,/* COM pins hardware config */

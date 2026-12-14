@@ -1,5 +1,4 @@
 -- Hana 예제 09: GP26 ADC 아날로그 입력으로 GP15 LED PWM 밝기 제어
-import chaino as ch
 import hana
 
 let board = hana.Hana()
@@ -11,7 +10,7 @@ for i = 1, 5 do
     let ratio = adc.read()
     led.setDuty(ratio)
     print("step:", i, "adc:", ratio, "duty:", led.getDuty())
-    ch.sleep(50)
+    sleep(50)
 end
 
 led.close()

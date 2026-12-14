@@ -1,5 +1,4 @@
 -- RPP 예제 02: rpp.Rp2040() ADC(GP26) 입력으로 PWM(GP15) 듀티 제어
-import chaino as ch
 import rpp
 
 let mcu = rpp.Rp2040()
@@ -10,7 +9,7 @@ for i = 1, 5 do
     let v = adc.read()
     pwm.setDuty(v)
     print("step:", i, "adc:", v, "duty:", pwm.getDuty())
-    ch.sleep(40)
+    sleep(40)
 end
 
 pwm.close()

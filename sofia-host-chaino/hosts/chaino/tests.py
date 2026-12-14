@@ -24,6 +24,7 @@ import sys
 import tempfile
 import threading
 import time
+import zlib
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -360,7 +361,7 @@ def test_ab_slots_tlv_and_standalone_boot():
         check(info.get('role') == 'master', f'Expected role=master, got {info}')
         check(info.get('chain_addr') == 0x40, f'Expected chain_addr=0x40, got {info}')
         legacy_info = cl.hello(ext=False)
-        check('host_id' not in legacy_info and legacy_info['fw_version'] == '0.4.0-sim',
+        check('host_id' not in legacy_info and legacy_info['fw_version'] == '0.4.1-sim',
               f'Legacy HELLO should omit TLV: {legacy_info}')
     finally:
         tx.close()
@@ -453,7 +454,7 @@ assert(isObj(h, ch.Chaino), "isObj Chaino")
 assert(h.getAddr() == 0, "local addr")
 assert(h.isLocal() == true, "isLocal")
 assert(h.who() == "Chaino_Hana", "who hana")
-assert(h.getVersion() == "0.4.0-sim", "version")
+assert(h.getVersion() == "0.4.1-sim", "version")
 assert(h.ping() == true, "ping")
 assert(h.tempC() > 20 and h.tempC() < 30, "tempC")
 
@@ -817,7 +818,7 @@ assert(emsg:contains("0x41") and emsg:contains("0x42"), 'hint missing: {emsg}')
 let s1 = hana.Hana(0x41)
 assert(s1.getAddr() == 0x41 and s1.isLocal() == false, "remote addr")
 assert(s1.who() == "Chaino_Hana", "remote who")
-assert(s1.getVersion() == "0.4.0-sim", "remote version")
+assert(s1.getVersion() == "0.4.1-sim", "remote version")
 assert(s1.ping() == true, "remote ping")
 assert(s1.tempC() == 24.5, "remote tempC")
 
@@ -2108,6 +2109,44 @@ print("OLED_LOCAL_OK")
         print('  OK Local Chaino_Oled (4MHz SH1106, shapes, Group, >256 reuse, fixed-FPS motion) verified!', flush=True)
 
 
+def test_oled_row_refresh():
+    print('[24/24] Checking OLED row data and rotation refresh ...', flush=True)
+    with tempfile.TemporaryDirectory(prefix='chaino-oled-rows-') as td:
+        trace = os.path.join(td, 'pages.log')
+        r = run_inline("""
+import oled
+let scr = oled.Oled()
+scr.setFps(0)
+scr.setBg(0)
+scr.flush()
+-- All bytes are 0xAA, which the old diff code used as a sentinel.
+for y = 1, 63, 2 do
+    scr.Line(0, y, 127, y, 1)
+end
+scr.setRotation(180)
+scr.flush()
+scr.flush()
+scr.clear()
+scr.setBg(1)
+scr.setRotation(0)
+scr.flush()
+scr.flush()
+scr.close()
+""", board='oled', env=dict(os.environ, SOFIA_SIM_OLED_TRACE=trace))
+        check(r.returncode == 0, f'OLED row test failed: {r.stdout}\n{r.stderr}')
+        with open(trace, encoding='utf-8') as f:
+            log = f.read()
+        _, marker, after = log.partition('ROT 180\n')
+        stripes, reset, white = after.partition('ROT 0\n')
+        check(marker and reset, f'Missing OLED rotation commands: {log}')
+        for section, value in ((stripes, 0xAA), (white.partition('POWER ')[0], 0xFF)):
+            pages = [ln for ln in section.splitlines() if ln.startswith('PAGE ')]
+            check([ln.split()[1] for ln in pages] == [f'p={p}' for p in range(8)],
+                  f'Expected one complete refresh per rotation: {section}')
+            crc = zlib.crc32(bytes([value]) * 1024)
+            check(f'crc=0x{crc:08X}' in pages[-1], f'Unexpected OLED row pattern: {pages[-1]}')
+
+
 def test_oled_remote_i2c_slave_and_cleanup():
     print('[22/22] Testing Remote Master Hana -> Slave Chaino_Oled (0x41): multi-chunk, autonomous FPS, STOP/SESSION_END ...', flush=True)
     bus = VirtualI2CBus()
@@ -2176,6 +2215,293 @@ print("OLED_SESSION_END_OK")
             bus.close()
 
 
+def test_global_core_utils():
+    print('[23/23] Global core utils (sleep/poll/millis/micros/memUsed), shadowing, callback guard & hash sync ...', flush=True)
+    # 1. Direct global calls WITHOUT `import chaino` + selective `import hana (Hana, OUT)`
+    r1 = run_inline("""
+import hana (Hana, OUT)
+
+let board = Hana()
+let led = board.Pin(15, OUT)
+let t0 = millis()
+let u0 = micros()
+let m0 = memUsed()
+led.write(true)
+sleep(25)
+poll()
+led.write(false)
+let t1 = millis()
+let u1 = micros()
+assert(t1 >= t0 + 15, 'global sleep/millis failed: {t0} -> {t1}')
+assert(u1 > u0, 'global micros failed: {u0} -> {u1}')
+assert(m0 > 0, 'global memUsed failed: {m0}')
+led.close()
+board.close()
+print("GLOBAL_CORE_OK")
+""", board='hana')
+    check(r1.returncode == 0 and 'GLOBAL_CORE_OK' in r1.stdout,
+          f'Global core utils test failed:\nSTDOUT:\n{r1.stdout}\nSTDERR:\n{r1.stderr}')
+
+    # 2. Backward compatibility (ch.sleep/poll/millis/micros/memUsed/note/scan) + user shadowing
+    r2 = run_inline("""
+import chaino as ch
+
+let t0 = ch.millis()
+ch.sleep(15)
+ch.poll()
+assert(ch.millis() >= t0 + 10, "ch.sleep/millis compat")
+assert(ch.micros() > 0 and ch.memUsed() > 0, "ch.micros/memUsed compat")
+assert(ch.note('A4') > 439.9 and ch.note('A4') < 440.1, "ch.note compat")
+assert(type(ch.scan()) == 'list', "ch.scan compat")
+
+-- Shadowing global builtins & ensuring note/scan are NOT shadowed as builtins
+let millis = millis()
+assert(millis >= t0, "self-init shadowing millis")
+let sleep = 7
+assert(sleep == 7, "shadowing sleep")
+let note = 5
+func scan()
+    return note
+end
+assert(scan() == 5, "note/scan remain clean user names")
+print("COMPAT_SHADOW_OK")
+""", board='hana')
+    check(r2.returncode == 0 and 'COMPAT_SHADOW_OK' in r2.stdout,
+          f'Compat/shadowing test failed:\nSTDOUT:\n{r2.stdout}\nSTDERR:\n{r2.stderr}')
+
+    # 3. Pin.onChange callback must reject global sleep() and poll()
+    env_irq = dict(os.environ, SOFIA_SIM_PIN_PULSE='14')
+    r3 = run_inline("""
+import hana (Hana, IN_PULL_UP)
+
+let board = Hana()
+let p = board.Pin(14, IN_PULL_UP)
+let got_sleep_err = false
+let got_poll_err = false
+p.onChange(func(_)
+    let ok1, e1 = pcall(func() sleep(1) end)
+    let ok2, e2 = pcall(func() poll() end)
+    if not ok1 and e1:contains("Pin.onChange") then got_sleep_err = true end
+    if not ok2 and e2:contains("Pin.onChange") then got_poll_err = true end
+end)
+poll()
+p.onChange()
+p.close()
+assert(got_sleep_err and got_poll_err, 'callback guard failed: sleep={got_sleep_err} poll={got_poll_err}')
+print("CB_GUARD_OK")
+""", board='hana', env=env_irq)
+    check(r3.returncode == 0 and 'CB_GUARD_OK' in r3.stdout,
+          f'Callback guard test failed:\nSTDOUT:\n{r3.stdout}\nSTDERR:\n{r3.stderr}')
+
+    # 4. Global sleep() drives local OLED fixed-FPS engine without `import chaino`
+    r4 = run_inline("""
+import oled
+
+let scr = oled.Oled()
+scr.setFps(30)
+let ball = scr.Circle(4, 1).setXY(10, 32).setDx(60)
+let x0 = ball.getX()
+sleep(200)
+let x1 = ball.getX()
+assert(x1 > x0 + 6, 'global sleep did not service OLED FPS: {x0} -> {x1}')
+scr.close()
+print("OLED_GLOBAL_SLEEP_OK")
+""", board='oled')
+    check(r4.returncode == 0 and 'OLED_GLOBAL_SLEEP_OK' in r4.stdout,
+          f'OLED global sleep test failed:\nSTDOUT:\n{r4.stdout}\nSTDERR:\n{r4.stderr}')
+
+    # 5. Hostlist hash matches across hostlist.txt, ui/chaino-hostlist.txt, and all 3 simulators
+    hl_path = os.path.join(HERE, 'hostlist.txt')
+    ui_hl_path = os.path.normpath(os.path.join(HERE, '..', '..', '..', 'ui', 'chaino-hostlist.txt'))
+    with open(hl_path, 'rb') as f:
+        hl_bytes = f.read()
+    with open(ui_hl_path, 'rb') as f:
+        ui_hl_bytes = f.read()
+    check(hl_bytes == ui_hl_bytes, 'hostlist.txt and ui/chaino-hostlist.txt are out of sync')
+    import zlib
+    expected_hash = zlib.crc32(hl_bytes.rstrip(b'\n')) & 0xFFFFFFFF
+    for bname in ('hana', 'pico', 'oled'):
+        tx = chaino.SimTransport(board=bname, role='master')
+        try:
+            cl = chaino.ChainoClient(tx)
+            info = cl.hello(ext=True)
+            check(info['host_api_hash'] == expected_hash,
+                  f'{bname} host_api_hash mismatch: got 0x{info["host_api_hash"]:08X}, expected 0x{expected_hash:08X}')
+        finally:
+            tx.close()
+
+    # 6. Stale .sfc with mismatched host_api_hash is cleanly rejected
+    with tempfile.TemporaryDirectory(prefix='chaino-hash-') as td:
+        sf = os.path.join(td, 'stale.sf')
+        with open(sf, 'w', encoding='utf-8') as f:
+            f.write('print("hi")\n')
+        sfc = bytearray(chaino.compile_sf(sf, hl_bytes.decode('utf-8')))
+        # Patch host_api_hash field inside .sfc header (offset 8..12) to simulate old 0xB808752A build
+        struct.pack_into('<I', sfc, 8, 0xB808752A)
+        tx = chaino.SimTransport(board='hana', role='master')
+        try:
+            cl = chaino.ChainoClient(tx)
+            info = cl.hello(ext=True)
+            slot = cl.upload_sfc(bytes(sfc))
+            cl.run_slot(slot)
+            st = cl.monitor_until_idle(stop_on_sigint=False)
+            check(st != 'finished', f'Stale .sfc hash should fail, got status={st}')
+        finally:
+            tx.close()
+    print(f'  OK Global core utils 5종 + compat + shadowing + callback guard + hash sync (0x{expected_hash:08X}) verified!', flush=True)
+
+
+def test_global_io_classes_and_constants():
+    print('[25/25] Testing zero-import global I/O classes (Pin/Adc/Pwm/Neopixel/Tone) & 8 constants ...', flush=True)
+    # 1. Zero-import end-to-end test covering all 5 classes + 8 constants + onChange + user subclass
+    env_irq = dict(os.environ, SOFIA_SIM_PIN_PULSE='14')
+    r1 = run_inline("""
+-- Zero imports!
+assert(OUT == 0 and IN == 1 and IN_PULL_UP == 2 and IN_PULL_DOWN == 3, "pin mode constants")
+assert(GRB == 10 and RGB == 11 and GRBW == 12 and RGBW == 13, "neo order constants")
+
+let led = Pin(15, OUT, true)
+assert(isObj(led, Pin), "isObj global Pin")
+assert(led.getMode() == OUT and led.read() == true, "initialOut true")
+led.toggle()
+assert(led.read() == false, "toggle false")
+led.write(true)
+assert(led.read() == true, "write true")
+led.setMode(IN_PULL_UP)
+assert(led.getMode() == IN_PULL_UP, "setMode IN_PULL_UP")
+led.close()
+
+let edges = {}
+let btn = Pin(14, IN_PULL_UP)
+btn.onChange(func(v) edges:push(v) end)
+poll()
+btn.onChange()
+btn.close()
+assert(len(edges) >= 1, 'onChange edges={edges}')
+
+let adc = Adc(26)
+assert(isObj(adc, Adc), "isObj global Adc")
+let av = adc.read()
+assert(av >= 0 and av <= 1, 'adc range {av}')
+adc.close()
+
+let pwm = Pwm(5, 2000)
+assert(isObj(pwm, Pwm), "isObj global Pwm")
+assert(pwm.getFreq() > 1990 and pwm.getFreq() < 2010, "pwm freq 2000")
+pwm.setDuty(0.5)
+assert(pwm.getDuty() >= 0.49 and pwm.getDuty() <= 0.51, "pwm duty 0.5")
+pwm.setFreq(1000)
+assert(pwm.getFreq() > 990 and pwm.getFreq() < 1010, "pwm freq 1000")
+pwm.close()
+
+let neo = Neopixel(16, 4, GRB)
+assert(isObj(neo, Neopixel) and neo.getCount() == 4, "global Neopixel")
+neo.set(0, 10, 20, 30)
+let c0 = neo.get(0)
+assert(c0[0] == 10 and c0[1] == 20 and c0[2] == 30, "neo get")
+neo.setBrightness(0.5)
+assert(neo.getBrightness() == 0.5, "neo brightness")
+neo.fill(1, 2, 3)
+neo.show()
+neo.close()
+
+let neo4 = Neopixel(16, 2, GRBW)
+neo4.set(0, 1, 2, 3, 4)
+assert(len(neo4.get(0)) == 4 and neo4.get(0)[3] == 4, "neo GRBW")
+neo4.close()
+
+let t = Tone(6)
+assert(isObj(t, Tone), "isObj global Tone")
+t.play(440, 20)
+sleep(25)
+t.stop()
+t.close()
+
+class StatusLed(Pin)
+    func init(pin)
+        super.init(pin, OUT, false)
+    end
+    func on()
+        self.write(true)
+    end
+end
+let sl = StatusLed(7)
+assert(isObj(sl, StatusLed) and isObj(sl, Pin), "subclass of global Pin")
+sl.on()
+assert(sl.read() == true, "subclass write")
+sl.close()
+
+print("GLOBAL_IO_ALL_OK")
+""", board='hana', env=env_irq)
+    check(r1.returncode == 0 and 'GLOBAL_IO_ALL_OK' in r1.stdout,
+          f'Zero-import global I/O test failed:\nSTDOUT:\n{r1.stdout}\nSTDERR:\n{r1.stderr}')
+
+    # 2. Inheritance compatibility + shared local pin ownership + local-only constructor guard
+    r2 = run_inline("""
+import rpp
+import hana
+
+-- Constant equality between globals and module constants
+assert(OUT == rpp.OUT and IN == rpp.IN and IN_PULL_UP == rpp.IN_PULL_UP and IN_PULL_DOWN == rpp.IN_PULL_DOWN)
+assert(GRB == rpp.GRB and RGB == rpp.RGB and GRBW == rpp.GRBW and RGBW == rpp.RGBW)
+assert(OUT == hana.OUT and GRB == hana.GRB)
+
+-- rpp.* device classes inherit global device classes
+let b = hana.Hana()
+let gp = Pin(15, OUT)
+let bp = b.Pin(14, OUT)
+assert(isObj(gp, Pin) and not isObj(gp, rpp.Pin), "global Pin is Pin, not rpp.Pin")
+assert(isObj(bp, Pin) and isObj(bp, rpp.Pin), "board Pin is both Pin and rpp.Pin")
+
+let ba = b.Adc(26)
+assert(isObj(ba, Adc) and isObj(ba, rpp.Adc), "board Adc inherits Adc")
+ba.close()
+
+let bpwm = b.Pwm(5)
+assert(isObj(bpwm, Pwm) and isObj(bpwm, rpp.Pwm), "board Pwm inherits Pwm")
+bpwm.close()
+
+let bneo = b.Neopixel(16, 2)
+assert(isObj(bneo, Neopixel) and isObj(bneo, rpp.Neopixel), "board Neopixel inherits Neopixel")
+bneo.close()
+
+let btone = b.Tone(6)
+assert(isObj(btone, Tone) and isObj(btone, rpp.Tone), "board Tone inherits Tone")
+btone.close()
+
+-- Physical pin ownership is shared between global Pin(15) and b.Pin(15)
+let ok_dup, _ = pcall(func() b.Pin(15, OUT) end)
+assert(not ok_dup, "b.Pin(15) must conflict with global Pin(15)")
+gp.close()
+let bp15 = b.Pin(15, OUT)
+bp15.close()
+bp.close()
+
+-- Global Pin does not accept a board object as argument 0 (local-only signature)
+let ok_bad, _ = pcall(func() Pin(b, 15, OUT) end)
+assert(not ok_bad, "global Pin must reject board object as first arg")
+
+b.close()
+print("GLOBAL_IO_COMPAT_OK")
+""", board='hana')
+    check(r2.returncode == 0 and 'GLOBAL_IO_COMPAT_OK' in r2.stdout,
+          f'Global I/O compat/inheritance test failed:\nSTDOUT:\n{r2.stdout}\nSTDERR:\n{r2.stderr}')
+
+    # 3. Verify pico board also works with zero-import global I/O (and enforces board pin reservations)
+    r3 = run_inline("""
+let p = Pin(15, OUT, true)
+assert(p.read() == true)
+p.close()
+let ok_res, _ = pcall(func() Pin(25, OUT) end)
+assert(not ok_res, "GP25 reserved on pico")
+print("PICO_GLOBAL_IO_OK")
+""", board='pico')
+    check(r3.returncode == 0 and 'PICO_GLOBAL_IO_OK' in r3.stdout,
+          f'Pico global I/O test failed:\nSTDOUT:\n{r3.stdout}\nSTDERR:\n{r3.stderr}')
+
+    print('  OK Zero-import global Pin/Adc/Pwm/Neopixel/Tone + 8 constants + inheritance + ownership verified!', flush=True)
+
+
 def main():
     if not os.path.isfile(SIM_PICO) or not os.path.isfile(SIM_HANA):
         print('Building PC simulators first...', flush=True)
@@ -2204,7 +2530,10 @@ def main():
     test_bug14_remote_cleanup_failure_visibility()
     test_oled_local_shapes_motion_and_lifecycle()
     test_oled_remote_i2c_slave_and_cleanup()
-    print('\nALL 22 CHAINO TEST SUITES PASSED!', flush=True)
+    test_global_core_utils()
+    test_oled_row_refresh()
+    test_global_io_classes_and_constants()
+    print('\nALL 25 CHAINO TEST SUITES PASSED!', flush=True)
 
 
 if __name__ == '__main__':

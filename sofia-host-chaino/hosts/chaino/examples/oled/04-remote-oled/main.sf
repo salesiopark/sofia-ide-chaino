@@ -1,5 +1,4 @@
 -- Oled 예제 04: Hana 마스터에서 I2C 슬레이브 Chaino_Oled(0x41) 원격 제어
-import chaino as ch
 import hana
 import oled
 
@@ -14,7 +13,7 @@ let dot  = scr.Circle(3, 1).setXY(116, 10).blink(0.5, math.HUGE)
 for _ = 1, 10 do
     let tc = master.tempC()
     info.setText('TEMP: {tc}C')
-    ch.sleep(200)
+    sleep(200)
 end
 
 dot.remove()

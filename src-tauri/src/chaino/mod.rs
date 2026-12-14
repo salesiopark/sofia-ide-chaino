@@ -64,15 +64,17 @@ impl ChainoPaths {
             .ok()
             .map(PathBuf::from)
             .or_else(|| {
-                bases.iter().find_map(|b| {
-                    if b.join("sofia-script").join("1-bytecode").join("run.py").is_file()
-                        || b.join("sofia-host-chaino").join("hosts").join("chaino").is_dir()
-                    {
-                        Some(b.clone())
-                    } else {
-                        None
-                    }
-                })
+                // Prefer the workspace root that actually contains sofia-script (not sofia-ide-chaino itself)
+                bases
+                    .iter()
+                    .find(|b| b.join("sofia-script").join("1-bytecode").join("run.py").is_file())
+                    .cloned()
+                    .or_else(|| {
+                        bases
+                            .iter()
+                            .find(|b| b.join("sofia-host-chaino").join("hosts").join("chaino").is_dir())
+                            .cloned()
+                    })
             })
             .unwrap_or_else(|| bases.first().cloned().unwrap_or_else(|| PathBuf::from(".")));
 
@@ -81,13 +83,21 @@ impl ChainoPaths {
             .map(|d| PathBuf::from(d).join("1-bytecode").join("run.py"))
             .filter(|p| p.is_file())
             .or_else(|| {
-                for cand in [
-                    sofia_root.join("runtime").join("1-bytecode").join("run.py"),
-                    sofia_root.join("sofia-script").join("1-bytecode").join("run.py"),
-                    sofia_root.join("1-bytecode").join("run.py"),
-                ] {
-                    if cand.is_file() {
-                        return Some(cand);
+                let mut search_roots = vec![sofia_root.clone()];
+                for b in &bases {
+                    if !search_roots.contains(b) {
+                        search_roots.push(b.clone());
+                    }
+                }
+                for r in &search_roots {
+                    for cand in [
+                        r.join("runtime").join("1-bytecode").join("run.py"),
+                        r.join("sofia-script").join("1-bytecode").join("run.py"),
+                        r.join("1-bytecode").join("run.py"),
+                    ] {
+                        if cand.is_file() {
+                            return Some(cand);
+                        }
                     }
                 }
                 None
@@ -175,7 +185,24 @@ fn discover_python(bases: &[PathBuf], sofia_root: &Path) -> (String, bool) {
     for b in bases {
         embed_candidates.push(b.join("runtime").join("python").join("python.exe"));
         embed_candidates.push(b.join("python").join("python.exe"));
+        embed_candidates.push(b.join("sofia-ide-pixel").join("ide").join("runtime").join("python").join("python.exe"));
+        embed_candidates.push(b.join("sofia-ide-pixel").join("ide").join("out").join("runtime").join("python").join("python.exe"));
+        embed_candidates.push(b.join("sofia-ide-pixel").join("runtime").join("python").join("python.exe"));
+        embed_candidates.push(b.join("sofia-ide-pixel").join("out").join("runtime").join("python").join("python.exe"));
+        embed_candidates.push(
+            b.join("sofia-ide")
+                .join("out")
+                .join("Sofia Core IDE-win32-x64")
+                .join("resources")
+                .join("runtime")
+                .join("python")
+                .join("python.exe"),
+        );
     }
+    embed_candidates.push(sofia_root.join("sofia-ide-pixel").join("ide").join("runtime").join("python").join("python.exe"));
+    embed_candidates.push(sofia_root.join("sofia-ide-pixel").join("ide").join("out").join("runtime").join("python").join("python.exe"));
+    embed_candidates.push(sofia_root.join("sofia-ide-pixel").join("runtime").join("python").join("python.exe"));
+    embed_candidates.push(sofia_root.join("sofia-ide-pixel").join("out").join("runtime").join("python").join("python.exe"));
     embed_candidates.push(
         sofia_root
             .join("sofia-ide")
@@ -327,6 +354,7 @@ mod integration_tests {
             "expected bundled sofia-ide-chaino/sofia-host-chaino/hosts/chaino, got {:?}",
             paths.chaino_root
         );
+        assert!(paths.compiler_py.is_file(), "missing compiler_py: {:?}", paths.compiler_py);
         assert!(paths.hostlist_txt.is_file(), "missing hostlist.txt");
         assert!(paths.uf2_hana.is_file(), "missing sofia-chaino-hana.uf2");
         assert!(paths.sim_hana.is_file(), "missing sim_chaino_hana.exe");

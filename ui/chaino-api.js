@@ -87,8 +87,8 @@
           methods: rppBoardMethods,
         },
         Pin: {
-          parent: null,
-          doc: 'GPIO 디지털 입출력 핀 (board.Pin(pin, mode)로 생성)',
+          parent: 'Pin',
+          doc: 'GPIO 디지털 입출력 핀 (board.Pin(pin, mode)로 생성, 로컬 전용은 전역 Pin(pin, mode) 사용 가능)',
           init: fn([p('board', 'obj'), p('pin', 'num'), p('mode', 'num', true), p('initialOut', 'bool', true)], 'Pin 객체 생성'),
           methods: {
             read: fn([], '현재 핀 디지털 상태 읽기 (true=HIGH, false=LOW)', 'bool'),
@@ -101,7 +101,7 @@
           },
         },
         Adc: {
-          parent: null,
+          parent: 'Adc',
           doc: '아날로그 입력 ADC (Hana: GP26..29, Pico: GP26..28)',
           init: fn([p('board', 'obj'), p('pin', 'num')], 'Adc 객체 생성'),
           methods: {
@@ -110,7 +110,7 @@
           },
         },
         Pwm: {
-          parent: null,
+          parent: 'Pwm',
           doc: 'PWM 펄스 폭 변조 출력 (기본 1000 Hz)',
           init: fn([p('board', 'obj'), p('pin', 'num'), p('freq', 'num', true)], 'Pwm 객체 생성'),
           methods: {
@@ -122,7 +122,7 @@
           },
         },
         Neopixel: {
-          parent: null,
+          parent: 'Neopixel',
           doc: 'WS2812/NeoPixel LED 스트립 제어 (명시적 show() 방식)',
           init: fn([p('board', 'obj'), p('pin', 'num'), p('count', 'num'), p('order', 'num', true)], 'Neopixel 객체 생성'),
           methods: {
@@ -137,7 +137,7 @@
           },
         },
         Tone: {
-          parent: null,
+          parent: 'Tone',
           doc: '피에조 부저 / 음정 재생기 (20..20,000 Hz)',
           init: fn([p('board', 'obj'), p('pin', 'num')], 'Tone 객체 생성'),
           methods: {
@@ -364,13 +364,54 @@
   }
 
   function mergeWithStdlib(stdApi) {
-    const api = JSON.parse(JSON.stringify(stdApi || { modules: {}, colon: {}, basic: {}, globals: {} }));
+    const api = JSON.parse(JSON.stringify(stdApi || { modules: {}, colon: {}, basic: {}, globals: {}, classes: {} }));
     api.modules = api.modules || {};
+    api.basic = api.basic || {};
+    api.globals = api.globals || {};
+    api.classes = api.classes || {};
     const mods = buildChainoModules();
     api.modules.chaino = mods.chaino;
     api.modules.rpp = mods.rpp;
     api.modules.hana = mods.hana;
     api.modules.oled = mods.oled;
+    for (const name of ['sleep', 'poll', 'millis', 'micros', 'memUsed']) {
+      if (mods.chaino.functions[name]) {
+        api.basic[name] = mods.chaino.functions[name];
+      }
+    }
+    for (const [name, c] of Object.entries(mods.rpp.constants)) {
+      api.globals[name] = Object.assign({ kind: 'constant' }, c);
+    }
+    api.classes.Pin = {
+      parent: null,
+      doc: '로컬 보드 GPIO 디지털 입출력 핀 (import 없이 사용, addr=0)',
+      init: fn([p('pin', 'num'), p('mode', 'num', true), p('initialOut', 'bool', true)], '로컬 GPIO 핀 객체 생성 (mode 기본값: IN)'),
+      methods: mods.rpp.classes.Pin.methods,
+    };
+    api.classes.Adc = {
+      parent: null,
+      doc: '로컬 보드 아날로그 입력 ADC (Hana: GP26..29, Pico: GP26..28, import 없이 사용)',
+      init: fn([p('pin', 'num')], '로컬 ADC 객체 생성'),
+      methods: mods.rpp.classes.Adc.methods,
+    };
+    api.classes.Pwm = {
+      parent: null,
+      doc: '로컬 보드 PWM 펄스 폭 변조 출력 (기본 1000 Hz, import 없이 사용)',
+      init: fn([p('pin', 'num'), p('freq', 'num', true)], '로컬 PWM 객체 생성 (기본 주파수 1000 Hz)'),
+      methods: mods.rpp.classes.Pwm.methods,
+    };
+    api.classes.Neopixel = {
+      parent: null,
+      doc: '로컬 보드 WS2812/NeoPixel LED 스트립 제어 (명시적 show() 방식, import 없이 사용)',
+      init: fn([p('pin', 'num'), p('count', 'num'), p('order', 'num', true)], '로컬 Neopixel 객체 생성 (기본 색순서: GRB)'),
+      methods: mods.rpp.classes.Neopixel.methods,
+    };
+    api.classes.Tone = {
+      parent: null,
+      doc: '로컬 보드 피에조 부저 / 음정 재생기 (20..20,000 Hz, import 없이 사용)',
+      init: fn([p('pin', 'num')], '로컬 Tone 객체 생성'),
+      methods: mods.rpp.classes.Tone.methods,
+    };
     return api;
   }
 

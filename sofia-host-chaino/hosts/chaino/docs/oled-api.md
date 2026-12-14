@@ -96,7 +96,6 @@ let rem = oled.Oled(0x41)   -- I²C 슬레이브 Chaino_Oled 보드 (0x08..0x77)
 ## 6. 사용 예제
 
 ```sofia
-import chaino as ch
 import oled
 
 let scr = oled.Oled(0x41)
@@ -109,6 +108,6 @@ let ball = scr.Circle(5, 1).setXY(64, 38).setDx(50).setDy(30)
 while true do
     if ball.getX() <= 7 or ball.getX() >= 120 then ball.setDx(-ball.getDx()) end
     if ball.getY() <= 20 or ball.getY() >= 57 then ball.setDy(-ball.getDy()) end
-    ch.sleep(30)
+    sleep(30)
 end
 ```

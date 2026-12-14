@@ -1,5 +1,4 @@
 -- RPP 예제 01: rpp.Rp2040()로 직접 GPIO LED 제어 (GP15)
-import chaino as ch
 import rpp
 
 let mcu = rpp.Rp2040()
@@ -8,9 +7,9 @@ print("MCU:", mcu.who(), "fw:", mcu.getVersion())
 let led = mcu.Pin(15, rpp.OUT)
 for _ = 1, 5 do
     led.write(true)
-    ch.sleep(80)
+    sleep(80)
     led.write(false)
-    ch.sleep(80)
+    sleep(80)
 end
 
 led.close()

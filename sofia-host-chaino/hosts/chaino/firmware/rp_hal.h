@@ -65,6 +65,12 @@
 #define CH_PIN_STATUS_NEO    16u
 #endif
 
+#if CH_HAS_LOCAL_OLED
+#define CH_FW_VERSION "0.4.2"
+#else
+#define CH_FW_VERSION "0.4.1"
+#endif
+
 /* 1.3" SPI OLED hardware constants (SPI0 @ 4 MHz SH1106 spec max, GP4/5/6/7/14) */
 #define CH_OLED_WIDTH        128u
 #define CH_OLED_HEIGHT       64u
