@@ -87,7 +87,22 @@ enum {
     /* Neopixel (Phase 1 remote 1..8 LEDs) */
     CH_OP_NEO_OPEN        = 0x50,
     CH_OP_NEO_SHOW_PACK   = 0x51,
-    CH_OP_NEO_CLOSE       = 0x52
+    CH_OP_NEO_CLOSE       = 0x52,
+
+    /* 1.3" SPI OLED Retained-Mode Engine (0x60..0x6C) */
+    CH_OP_OLED_OPEN       = 0x60,
+    CH_OP_OLED_CLOSE      = 0x61,
+    CH_OP_OLED_CONFIG     = 0x62,
+    CH_OP_OLED_CLEAR      = 0x63,
+    CH_OP_OLED_FLUSH      = 0x64,
+    CH_OP_OLED_OBJ_NEW    = 0x65,
+    CH_OP_OLED_OBJ_REMOVE = 0x66,
+    CH_OP_OLED_OBJ_XFORM  = 0x67,
+    CH_OP_OLED_OBJ_STYLE  = 0x68,
+    CH_OP_OLED_OBJ_MOTION = 0x69,
+    CH_OP_OLED_OBJ_DATA   = 0x6A,
+    CH_OP_OLED_OBJ_GET    = 0x6B,
+    CH_OP_OLED_GROUP_OP   = 0x6C
 };
 
 typedef struct ch_Frame {
@@ -112,7 +127,9 @@ uint16_t chaino_crc16(const uint8_t *data, size_t len);
 void chaino_frame_encode(const ch_Frame *f, uint8_t out[CH_FRAME_SIZE]);
 int  chaino_frame_decode(const uint8_t raw[CH_FRAME_SIZE], ch_Frame *out);
 
-/* Little-endian double helpers (IEEE 754 binary64) */
+/* Little-endian float/double helpers (IEEE 754) */
+void   chaino_put_f32(uint8_t *p, float v);
+float  chaino_get_f32(const uint8_t *p);
 void   chaino_put_f64(uint8_t *p, double v);
 double chaino_get_f64(const uint8_t *p);
 

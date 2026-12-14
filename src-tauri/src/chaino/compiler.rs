@@ -162,7 +162,7 @@ pub fn compile_sf(
         if let Ok(src_text) = fs::read_to_string(&sf_clean) {
             if src_text.lines().any(|l| l.trim_start().starts_with("import rp2040")) {
                 stderr.push_str(
-                    "\n힌트: 'import rp2040' 모듈은 'import chaino'로 통합되었습니다. 'import chaino as ch'와 'let hana = ch.Hana()'를 사용해 주세요.\n",
+                    "\n힌트: 'import rp2040' 모듈은 'rpp' / 'hana' 모듈로 개편되었습니다. 'import chaino as ch', 'import hana', 'let board = hana.Hana()' (또는 'import rpp', 'rpp.Rp2040()')를 사용해 주세요.\n",
                 );
             }
         }

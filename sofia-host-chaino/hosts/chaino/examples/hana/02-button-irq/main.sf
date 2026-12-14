@@ -1,9 +1,10 @@
 -- Chaino 예제 02: 버튼 인터럽트 (GP14 입력 풀업 -> GP15 LED 토글)
 import chaino as ch
+import hana
 
-let hana = ch.Hana()
-let led = hana.Pin(15, ch.OUT)
-let btn = hana.Pin(14, ch.IN_PULL_UP)
+let board = hana.Hana()
+let led = board.Pin(15, hana.OUT)
+let btn = board.Pin(14, hana.IN_PULL_UP)
 
 btn.onChange(func(level)
     if not level then

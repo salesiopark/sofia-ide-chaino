@@ -37,7 +37,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "hostlist_gen: sf_newstate failed\n");
         return 1;
     }
-    if (chaino_register_tables(S, 0, 0, 0, 0, 0, 0) != SF_OK) {
+    if (chaino_register_tables(S, 0, 0, 0, 0, 0, 0, 0) != SF_OK) {
         fprintf(stderr, "hostlist_gen: registration failed\n");
         sf_close(S);
         return 1;

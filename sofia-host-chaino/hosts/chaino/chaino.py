@@ -92,8 +92,10 @@ COMPILER = os.path.join(SOFIA, '1-bytecode', 'run.py')
 _EXE = '.exe' if os.name == 'nt' else ''
 SIM_EXE = os.path.join(HERE, 'build', 'sim_chaino' + _EXE)
 SIM_HANA_EXE = os.path.join(HERE, 'build', 'sim_chaino_hana' + _EXE)
+SIM_OLED_EXE = os.path.join(HERE, 'build', 'sim_chaino_oled' + _EXE)
 DEFAULT_HOSTLIST = os.path.join(HERE, 'hostlist.txt')
 DEFAULT_UF2_HANA = os.path.join(HERE, 'build', 'sofia-chaino-hana.uf2')
+DEFAULT_UF2_OLED = os.path.join(HERE, 'build', 'sofia-chaino-oled.uf2')
 DEFAULT_UF2_PICO = os.path.join(HERE, 'build', 'sofia-chaino-pico.uf2')
 DEFAULT_UF2 = DEFAULT_UF2_HANA if os.path.isfile(DEFAULT_UF2_HANA) else DEFAULT_UF2_PICO
 
@@ -103,6 +105,8 @@ def uf2_for_board(board: str = None) -> str:
         return DEFAULT_UF2_PICO
     if board == 'pico_w':
         return os.path.join(HERE, 'build', 'sofia-chaino-pico_w.uf2')
+    if board == 'oled':
+        return DEFAULT_UF2_OLED
     if board == 'hana':
         return DEFAULT_UF2_HANA
     return DEFAULT_UF2_HANA if os.path.isfile(DEFAULT_UF2_HANA) else DEFAULT_UF2_PICO
@@ -897,7 +901,7 @@ class SimTransport:
 
     def __init__(self, flash_path: str = None, board: str = 'pico', role: str = 'master',
                  addr: int = None, i2c_bus: str = None, board_id: str = None, env: dict = None):
-        exe = SIM_HANA_EXE if board == 'hana' else SIM_EXE
+        exe = SIM_OLED_EXE if board == 'oled' else (SIM_HANA_EXE if board == 'hana' else SIM_EXE)
         if not os.path.isfile(exe):
             raise FileNotFoundError(f'Simulator not built: {exe}. Run: python build.py')
         cmd = [exe]

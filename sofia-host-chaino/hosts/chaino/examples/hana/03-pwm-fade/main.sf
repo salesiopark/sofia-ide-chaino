@@ -1,8 +1,9 @@
 -- Chaino 예제 03: PWM 밝기 페이드 (GP15, 1000 Hz)
 import chaino as ch
+import hana
 
-let hana = ch.Hana()
-let pwm = hana.Pwm(15, 1000)
+let board = hana.Hana()
+let pwm = board.Pwm(15, 1000)
 
 for step = 0, 10 do
     pwm.setDuty(step / 10)

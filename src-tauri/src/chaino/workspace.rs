@@ -117,7 +117,7 @@ pub fn create_chaino_project(parent_dir: &Path, name: &str) -> Result<PathBuf, S
         .map_err(|e| format!("config.sf 생성 실패: {}", e))?;
 
     let main_src = format!(
-        "-- Chaino 프로젝트: {}\nimport chaino as ch\n\nlet hana = ch.Hana()\nprint('{} started on {{hana.who()}}!')\n\nlet led = hana.Pin(15, ch.OUT)\nwhile true do\n    led.write(true)\n    ch.sleep(500)\n    led.write(false)\n    ch.sleep(500)\nend\n",
+        "-- Chaino 프로젝트: {}\nimport chaino as ch\nimport hana\n\nlet board = hana.Hana()\nprint('{} started on {{board.who()}}!')\n\nlet led = board.Pin(15, hana.OUT)\nwhile true do\n    led.write(true)\n    ch.sleep(500)\n    led.write(false)\n    ch.sleep(500)\nend\n",
         trimmed, trimmed
     );
     fs::write(proj_dir.join("main.sf"), main_src)
@@ -129,7 +129,9 @@ pub fn create_chaino_project(parent_dir: &Path, name: &str) -> Result<PathBuf, S
 fn category_display_label(cat: &str) -> String {
     match cat.to_lowercase().as_str() {
         "chaino" => "Chaino".into(),
+        "rpp" => "RPP".into(),
         "hana" => "Hana".into(),
+        "oled" => "Oled".into(),
         "pico" => "Pico".into(),
         "chain" => "Chain".into(),
         other => {
@@ -145,8 +147,10 @@ fn category_display_label(cat: &str) -> String {
 fn category_sort_order(cat: &str) -> (u8, &str) {
     match cat {
         "chaino" => (0, cat),
-        "hana" => (1, cat),
-        _ => (2, cat),
+        "rpp" => (1, cat),
+        "hana" => (2, cat),
+        "oled" => (3, cat),
+        _ => (4, cat),
     }
 }
 
@@ -213,7 +217,9 @@ pub fn list_manuals(docs_dir: &Path) -> Vec<ManualInfo> {
     let mut out = Vec::new();
     let known = [
         ("chaino", "Chaino", "Chaino API 메뉴얼", "chaino-api.md"),
+        ("rpp", "RPP", "RPP API 메뉴얼", "rpp-api.md"),
         ("hana", "Hana", "Hana API 메뉴얼", "hana-api.md"),
+        ("oled", "Oled", "Oled API 메뉴얼", "oled-api.md"),
     ];
     let mut seen = std::collections::HashSet::new();
     for (id, label, title, file) in known {

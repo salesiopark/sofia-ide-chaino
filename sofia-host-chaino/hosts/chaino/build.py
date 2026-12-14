@@ -83,6 +83,7 @@ def build_pc_tools(out_dir=BUILD_DIR, regen_hostlist=True):
         os.path.join(FW_DIR, 'rp_flash.c'),
         os.path.join(FW_DIR, 'rp_proto.c'),
         os.path.join(FW_DIR, 'chaino_dev.c'),
+        os.path.join(FW_DIR, 'chaino_oled_engine.c'),
         os.path.join(FW_DIR, 'chaino_proto.c'),
         os.path.join(FW_DIR, 'rp_host.c'),
     ]
@@ -97,13 +98,19 @@ def build_pc_tools(out_dir=BUILD_DIR, regen_hostlist=True):
     run([CC] + COMMON_FLAGS + MCU_PROFILE_DEFS + ['-DCH_BOARD_HANA=1'] +
         fw_core + sofia_src + ['-o', sim_hana] + extra_libs)
 
-    print(f'Built PC tools: {sim_pico}, {sim_hana}', flush=True)
+    # 3. Chaino_Oled v1 profile simulator (1.3" SPI0 SH1106 128x64 OLED, GP4/5/6/7/14 reserved)
+    sim_oled = os.path.join(out_dir, 'sim_chaino_oled' + EXE)
+    run([CC] + COMMON_FLAGS + MCU_PROFILE_DEFS + ['-DCH_BOARD_OLED=1'] +
+        fw_core + sofia_src + ['-o', sim_oled] + extra_libs)
+
+    print(f'Built PC tools: {sim_pico}, {sim_hana}, {sim_oled}', flush=True)
 
 
 def build_uf2(board='hana'):
     if board == 'all':
         build_uf2('hana')
         build_uf2('pico')
+        build_uf2('oled')
         return
 
     sdk = os.environ.get('PICO_SDK_PATH', '')
@@ -119,14 +126,19 @@ def build_uf2(board='hana'):
         print('ERROR: cmake not found in PATH.', file=sys.stderr)
         sys.exit(2)
 
+    oled_opt = 'OFF'
     if board == 'hana':
         pico_board = 'waveshare_rp2040_zero'
         hana_opt = 'ON'
+    elif board == 'oled':
+        pico_board = 'waveshare_rp2040_zero'
+        hana_opt = 'OFF'
+        oled_opt = 'ON'
     elif board in ('pico', 'pico_w'):
         pico_board = board
         hana_opt = 'OFF'
     else:
-        print(f'ERROR: unsupported board profile "{board}" (use hana, pico, pico_w, or all)', file=sys.stderr)
+        print(f'ERROR: unsupported board profile "{board}" (use hana, oled, pico, pico_w, or all)', file=sys.stderr)
         sys.exit(2)
 
     uf2_build = os.path.join(BUILD_DIR, f'uf2-{board}')
@@ -137,6 +149,7 @@ def build_uf2(board='hana'):
         '-B', uf2_build,
         f'-DPICO_BOARD={pico_board}',
         f'-DCH_BOARD_HANA={hana_opt}',
+        f'-DCH_BOARD_OLED={oled_opt}',
         f'-DSOFIA_2C_DIR={SOFIA_2C}',
     ])
     run([cmake, '--build', uf2_build])

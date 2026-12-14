@@ -6,6 +6,9 @@
 #include <stdint.h>
 #include "sofia.h"
 
+/* Single source of truth for hostlist cache buffer size (shared by main.c and sim_rp2040.c). */
+#define RP_HOSTLIST_CAP 8192u
+
 /* Optional: configure firmware version string reported by Chaino.getVersion() on local board. */
 void rp_host_set_fw_version(const char *ver);
 
@@ -16,7 +19,7 @@ void rp_host_set_fw_version(const char *ver);
 int rp_host_reset_ex(char *warn_buf, size_t warn_cap);
 void rp_host_reset(void);
 
-/* Register 'chaino' module and its classes (Chaino, Hana, Pin, Adc, Pwm, Neopixel, Tone) on S. */
+/* Register Chaino host modules ('chaino', 'rpp', 'hana', and future 'oled') on S. */
 int rp_host_register(sf_State *S);
 
 /* Compute the host API hash from a hostlist text (matching sofia-script/2-c sf_hostapihash). */

@@ -9,8 +9,10 @@
 모든 Chaino 보드 및 확장 모듈 클래스는 공통 기반 클래스 **`ch.Chaino`**를 상속합니다.
 
 ```sofia
-chaino.Chaino([addr])         -- 공통 보드/노드 제어 기반 클래스
-  └── chaino.Hana([addr])     -- RP2040 기본 I/O 팩토리 (Pin, Adc, Pwm, Neopixel, Tone)
+chaino.Chaino([addr])            -- 공통 보드/노드 제어 기반 클래스 (chaino 모듈)
+ ├── rpp.Rp2040([addr])          -- RP2040 제어 보드 (rpp 모듈: Pin, Adc, Pwm, Neopixel, Tone)
+ │    └── hana.Hana([addr])      -- Chaino Hana 보드 (hana 모듈, rpp.Rp2040 상속)
+ └── rpp.Rp2350([addr])          -- RP2350 제어 보드 (rpp 모듈)
 ```
 
 - `addr`를 생략하거나 `0`을 전달하면 **로컬 마스터 보드**에 연결합니다.
@@ -32,18 +34,11 @@ chaino.Chaino([addr])         -- 공통 보드/노드 제어 기반 클래스
 
 ---
 
-## 3. 모듈 상수 (`ch.*`)
+## 3. 모듈 구성 안내
 
-| 상수 | 값 | 용도 |
-|---|---|---|
-| `ch.OUT` | `0` | GPIO 출력 모드 |
-| `ch.IN` | `1` | GPIO 일반 입력 모드 |
-| `ch.IN_PULL_UP` | `2` | GPIO 내부 풀업 입력 모드 |
-| `ch.IN_PULL_DOWN` | `3` | GPIO 내부 풀다운 입력 모드 |
-| `ch.GRB` | `10` | NeoPixel 색순서 GRB (기본값) |
-| `ch.RGB` | `11` | NeoPixel 색순서 RGB |
-| `ch.GRBW` | `12` | NeoPixel 색순서 GRBW |
-| `ch.RGBW` | `13` | NeoPixel 색순서 RGBW |
+- **`import chaino as ch`**: 공통 체인 함수(`sleep`, `poll`, `millis`, `micros`, `memUsed`, `note`, `scan`) 및 `ch.Chaino` 기반 클래스.
+- **`import rpp`**: `rpp.Rp2040`, `rpp.Rp2350`, 장치 클래스(`Pin`, `Adc`, `Pwm`, `Neopixel`, `Tone`) 및 GPIO/NeoPixel 상수(`OUT`, `IN`, `IN_PULL_UP`, `IN_PULL_DOWN`, `GRB`, `RGB`, `GRBW`, `RGBW`).
+- **`import hana`**: `hana.Hana` 보드 클래스(`rpp.Rp2040` 상속) 및 편의 상수 별칭(`hana.OUT`, `hana.GRB` 등).
 
 ---
 
@@ -63,7 +58,7 @@ let slave  = ch.Chaino(0x41)    -- 원격 I²C 슬레이브 보드 (0x08..0x77)
 | `getAddr()` | 없음 | 숫자 | 보드 주소 반환 (`0`=로컬 마스터, `0x08..0x77`=원격 I²C 주소). |
 | `isLocal()` | 없음 | 불리언 | 로컬 보드이면 `true`, 원격 슬레이브이면 `false`. |
 | `who()` | 없음 | 문자열 | 보드/모듈 식별 문자열 반환 (예: `'Chaino_Hana'`, `'Chaino_Pico'`). |
-| `getVersion()` | 없음 | 문자열 | 펌웨어 버전 문자열 반환 (예: `'0.3.1'`). |
+| `getVersion()` | 없음 | 문자열 | 펌웨어 버전 문자열 반환 (예: `'0.4.0'`). |
 | `ping()` | 없음 | 불리언 | 보드 통신 응답 확인 (`true` / `false`). |
 | `tempC()` | 없음 | 숫자 | RP2040 온칩 온도 센서 값(°C). |
 | `setAddr(newAddr)` | `newAddr`: `0x08..0x77` | 없음 | 새 I²C 주소를 Flash Config A/B에 저장합니다. **다음 리셋(전원 재인가) 후부터 적용**됩니다. 원격 노드에 열린 장치가 있으면 오류가 발생합니다. |

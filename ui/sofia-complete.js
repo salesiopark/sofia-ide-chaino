@@ -407,6 +407,16 @@
           const b = hostBaseOf(api, info, t.name);
           t = { kind: 'obj', module: b && b.module, name: b && b.name, user: t.name };
         } else if (t.kind === 'method') {
+          const f = fnData(api, t);
+          if (f && typeof f.returns === 'string' && f.returns.includes('.')) {
+            const dot = f.returns.indexOf('.');
+            const rMod = f.returns.slice(0, dot);
+            const rCls = f.returns.slice(dot + 1);
+            if (api.modules[rMod] && api.modules[rMod].classes && api.modules[rMod].classes[rCls]) {
+              t = { kind: 'obj', module: rMod, name: rCls };
+              continue;
+            }
+          }
           const r = returnsOf(t.name);
           t = r === 'self' ? t.of : r ? { kind: 'obj', module: t.of.module, name: r } : null;
         } else if (t.kind === 'fn' || t.kind === 'colonfn') {

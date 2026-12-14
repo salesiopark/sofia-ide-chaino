@@ -1,4 +1,4 @@
-/* Single source of truth for the 'chaino' Sofia host module (v5: Chaino/Hana inheritance + Tone + I2C chain).
+/* Single source of truth for Chaino host modules (v7: multi-module chaino / rpp / hana / oled).
    Included by both firmware/rp_host.c (real implementations) and firmware/hostlist_gen.c
    (with RP_REGS_STUBS=1) so host_api_hash is always identical between firmware and PC tools. */
 #ifndef RP_REGS_H
@@ -34,13 +34,15 @@ static void ch_board_tempc(sf_Call *c);
 static void ch_board_close(sf_Call *c);
 static void ch_board_free(sf_State *S, void *data);
 
-/* Hana subclass (inherits Chaino) */
+/* RPP MCU classes (inherit chaino.Chaino) & Hana subclass (inherits rpp.Rp2040) */
+static void ch_rp2040_init(sf_Call *c);
+static void ch_rp2350_init(sf_Call *c);
+static void ch_rpp_pin(sf_Call *c);
+static void ch_rpp_adc(sf_Call *c);
+static void ch_rpp_pwm(sf_Call *c);
+static void ch_rpp_neopixel(sf_Call *c);
+static void ch_rpp_tone(sf_Call *c);
 static void ch_hana_init(sf_Call *c);
-static void ch_hana_pin(sf_Call *c);
-static void ch_hana_adc(sf_Call *c);
-static void ch_hana_pwm(sf_Call *c);
-static void ch_hana_neopixel(sf_Call *c);
-static void ch_hana_tone(sf_Call *c);
 
 /* Device classes */
 static void rp_pin_init(sf_Call *c);
@@ -83,6 +85,118 @@ static void ch_tone_stop(sf_Call *c);
 static void ch_tone_close(sf_Call *c);
 static void ch_tone_free(sf_State *S, void *data);
 
+/* OLED module classes */
+static void ch_oled_init(sf_Call *c);
+static void ch_oled_close(sf_Call *c);
+static void ch_oled_width(sf_Call *c);
+static void ch_oled_height(sf_Call *c);
+static void ch_oled_setfps(sf_Call *c);
+static void ch_oled_getfps(sf_Call *c);
+static void ch_oled_setbg(sf_Call *c);
+static void ch_oled_getbg(sf_Call *c);
+static void ch_oled_setcontrast(sf_Call *c);
+static void ch_oled_setinvert(sf_Call *c);
+static void ch_oled_setrotation(sf_Call *c);
+static void ch_oled_setpower(sf_Call *c);
+static void ch_oled_freeze(sf_Call *c);
+static void ch_oled_flush(sf_Call *c);
+static void ch_oled_clear(sf_Call *c);
+static void ch_oled_getcount(sf_Call *c);
+static void ch_oled_fac_rect(sf_Call *c);
+static void ch_oled_fac_circle(sf_Call *c);
+static void ch_oled_fac_roundrect(sf_Call *c);
+static void ch_oled_fac_polygon(sf_Call *c);
+static void ch_oled_fac_shape(sf_Call *c);
+static void ch_oled_fac_line(sf_Call *c);
+static void ch_oled_fac_text(sf_Call *c);
+static void ch_oled_fac_dotmap(sf_Call *c);
+static void ch_oled_fac_group(sf_Call *c);
+
+static void ch_disp_init(sf_Call *c);
+static void ch_disp_free(sf_State *S, void *data);
+static void ch_disp_setx(sf_Call *c);
+static void ch_disp_getx(sf_Call *c);
+static void ch_disp_sety(sf_Call *c);
+static void ch_disp_gety(sf_Call *c);
+static void ch_disp_setxy(sf_Call *c);
+static void ch_disp_setax(sf_Call *c);
+static void ch_disp_getax(sf_Call *c);
+static void ch_disp_setay(sf_Call *c);
+static void ch_disp_getay(sf_Call *c);
+static void ch_disp_setanchor(sf_Call *c);
+static void ch_disp_setrot(sf_Call *c);
+static void ch_disp_getrot(sf_Call *c);
+static void ch_disp_setsx(sf_Call *c);
+static void ch_disp_getsx(sf_Call *c);
+static void ch_disp_setsy(sf_Call *c);
+static void ch_disp_getsy(sf_Call *c);
+static void ch_disp_setscale(sf_Call *c);
+static void ch_disp_hide(sf_Call *c);
+static void ch_disp_show(sf_Call *c);
+static void ch_disp_isshown(sf_Call *c);
+static void ch_disp_tofront(sf_Call *c);
+static void ch_disp_toback(sf_Call *c);
+static void ch_disp_remove(sf_Call *c);
+static void ch_disp_setdx(sf_Call *c);
+static void ch_disp_getdx(sf_Call *c);
+static void ch_disp_setdy(sf_Call *c);
+static void ch_disp_getdy(sf_Call *c);
+static void ch_disp_setdrot(sf_Call *c);
+static void ch_disp_getdrot(sf_Call *c);
+static void ch_disp_stopmove(sf_Call *c);
+static void ch_disp_blink(sf_Call *c);
+static void ch_disp_stopblink(sf_Call *c);
+
+static void ch_shape_init(sf_Call *c);
+static void ch_shape_setcolor(sf_Call *c);
+static void ch_shape_getcolor(sf_Call *c);
+static void ch_shape_setlinecolor(sf_Call *c);
+static void ch_shape_getlinecolor(sf_Call *c);
+static void ch_shape_setlinewidth(sf_Call *c);
+static void ch_shape_getlinewidth(sf_Call *c);
+static void ch_shape_getwidth(sf_Call *c);
+static void ch_shape_getheight(sf_Call *c);
+static void ch_shape_setpoints(sf_Call *c);
+static void ch_shape_getpoints(sf_Call *c);
+
+static void ch_rect_init(sf_Call *c);
+static void ch_rect_setwidth(sf_Call *c);
+static void ch_rect_setheight(sf_Call *c);
+static void ch_circle_init(sf_Call *c);
+static void ch_circle_setradius(sf_Call *c);
+static void ch_circle_getradius(sf_Call *c);
+static void ch_rr_init(sf_Call *c);
+static void ch_rr_setcr(sf_Call *c);
+static void ch_rr_getcr(sf_Call *c);
+static void ch_poly_init(sf_Call *c);
+static void ch_poly_setsides(sf_Call *c);
+static void ch_poly_getsides(sf_Call *c);
+static void ch_line_init(sf_Call *c);
+static void ch_line_setfrom(sf_Call *c);
+static void ch_line_setto(sf_Call *c);
+
+static void ch_text_init(sf_Call *c);
+static void ch_text_settext(sf_Call *c);
+static void ch_text_gettext(sf_Call *c);
+static void ch_text_setfont(sf_Call *c);
+static void ch_text_getfont(sf_Call *c);
+static void ch_text_setfontsize(sf_Call *c);
+static void ch_text_getfontsize(sf_Call *c);
+static void ch_text_setwidth(sf_Call *c);
+static void ch_text_setlinesp(sf_Call *c);
+static void ch_text_getlinesp(sf_Call *c);
+
+static void ch_dot_init(sf_Call *c);
+static void ch_dot_point(sf_Call *c);
+static void ch_dot_getpoint(sf_Call *c);
+static void ch_dot_clear(sf_Call *c);
+
+static void ch_grp_init(sf_Call *c);
+static void ch_grp_add(sf_Call *c);
+static void ch_grp_clear(sf_Call *c);
+static void ch_grp_getchild(sf_Call *c);
+static void ch_grp_getnumchildren(sf_Call *c);
+
 #define RP_FN(sym)   sym
 #define RP_DATA(sz)  (sz)
 #define RP_FREE(fn)  (fn)
@@ -90,10 +204,11 @@ static void ch_tone_free(sf_State *S, void *data);
 
 static inline int chaino_register_tables(sf_State *S,
                                          size_t board_sz, size_t pin_sz, size_t adc_sz,
-                                         size_t pwm_sz, size_t neo_sz, size_t tone_sz) {
-    (void)board_sz; (void)pin_sz; (void)adc_sz; (void)pwm_sz; (void)neo_sz; (void)tone_sz;
+                                         size_t pwm_sz, size_t neo_sz, size_t tone_sz,
+                                         size_t oled_obj_sz) {
+    (void)board_sz; (void)pin_sz; (void)adc_sz; (void)pwm_sz; (void)neo_sz; (void)tone_sz; (void)oled_obj_sz;
 
-    static const sf_Reg mod_members[] = {
+    static const sf_Reg chaino_members[] = {
         SF_FUNC("sleep",   RP_FN(rp_fn_sleep),   "n"),
         SF_FUNC("poll",    RP_FN(rp_fn_poll),    ""),
         SF_FUNC("millis",  RP_FN(rp_fn_millis),  ""),
@@ -101,6 +216,22 @@ static inline int chaino_register_tables(sf_State *S,
         SF_FUNC("memUsed", RP_FN(rp_fn_memused), ""),
         SF_FUNC("note",    RP_FN(rp_fn_note),    "s"),
         SF_FUNC("scan",    RP_FN(rp_fn_scan),    ""),
+        SF_END
+    };
+
+    static const sf_Reg rpp_members[] = {
+        SF_NUM("OUT",          RP_PIN_OUT),
+        SF_NUM("IN",           RP_PIN_IN),
+        SF_NUM("IN_PULL_UP",   RP_PIN_IN_PULL_UP),
+        SF_NUM("IN_PULL_DOWN", RP_PIN_IN_PULL_DOWN),
+        SF_NUM("GRB",          RP_NEO_GRB),
+        SF_NUM("RGB",          RP_NEO_RGB),
+        SF_NUM("GRBW",         RP_NEO_GRBW),
+        SF_NUM("RGBW",         RP_NEO_RGBW),
+        SF_END
+    };
+
+    static const sf_Reg hana_members[] = {
         SF_NUM("OUT",          RP_PIN_OUT),
         SF_NUM("IN",           RP_PIN_IN),
         SF_NUM("IN_PULL_UP",   RP_PIN_IN_PULL_UP),
@@ -125,13 +256,28 @@ static inline int chaino_register_tables(sf_State *S,
         SF_END
     };
 
+    static const sf_Reg rp2040_methods[] = {
+        SF_FUNC("init",     RP_FN(ch_rp2040_init),   "|i"),
+        SF_FUNC("Pin",      RP_FN(ch_rpp_pin),       "i|ib"),
+        SF_FUNC("Adc",      RP_FN(ch_rpp_adc),       "i"),
+        SF_FUNC("Pwm",      RP_FN(ch_rpp_pwm),       "i|n"),
+        SF_FUNC("Neopixel", RP_FN(ch_rpp_neopixel),  "ii|i"),
+        SF_FUNC("Tone",     RP_FN(ch_rpp_tone),      "i"),
+        SF_END
+    };
+
+    static const sf_Reg rp2350_methods[] = {
+        SF_FUNC("init",     RP_FN(ch_rp2350_init),   "|i"),
+        SF_FUNC("Pin",      RP_FN(ch_rpp_pin),       "i|ib"),
+        SF_FUNC("Adc",      RP_FN(ch_rpp_adc),       "i"),
+        SF_FUNC("Pwm",      RP_FN(ch_rpp_pwm),       "i|n"),
+        SF_FUNC("Neopixel", RP_FN(ch_rpp_neopixel),  "ii|i"),
+        SF_FUNC("Tone",     RP_FN(ch_rpp_tone),      "i"),
+        SF_END
+    };
+
     static const sf_Reg hana_methods[] = {
         SF_FUNC("init",     RP_FN(ch_hana_init),     "|i"),
-        SF_FUNC("Pin",      RP_FN(ch_hana_pin),      "i|ib"),
-        SF_FUNC("Adc",      RP_FN(ch_hana_adc),      "i"),
-        SF_FUNC("Pwm",      RP_FN(ch_hana_pwm),      "i|n"),
-        SF_FUNC("Neopixel", RP_FN(ch_hana_neopixel), "ii|i"),
-        SF_FUNC("Tone",     RP_FN(ch_hana_tone),     "i"),
         SF_END
     };
 
@@ -185,23 +331,223 @@ static inline int chaino_register_tables(sf_State *S,
         SF_END
     };
 
-    sf_ClassReg board_cls = { "Chaino",   NULL,            NULL, board_methods, RP_DATA(board_sz), RP_FREE(ch_board_free) };
-    sf_ClassReg hana_cls  = { "Hana",     "chaino.Chaino", NULL, hana_methods,  0,                 NULL                   };
-    sf_ClassReg pin_cls   = { "Pin",      NULL,            NULL, pin_methods,   RP_DATA(pin_sz),   RP_FREE(rp_pin_free)   };
-    sf_ClassReg adc_cls   = { "Adc",      NULL,            NULL, adc_methods,   RP_DATA(adc_sz),   RP_FREE(rp_adc_free)   };
-    sf_ClassReg pwm_cls   = { "Pwm",      NULL,            NULL, pwm_methods,   RP_DATA(pwm_sz),   RP_FREE(rp_pwm_free)   };
-    sf_ClassReg neo_cls   = { "Neopixel", NULL,            NULL, neo_methods,   RP_DATA(neo_sz),   RP_FREE(rp_neo_free)   };
-    sf_ClassReg tone_cls  = { "Tone",     NULL,            NULL, tone_methods,  RP_DATA(tone_sz),  RP_FREE(ch_tone_free)  };
+    sf_ClassReg board_cls  = { "Chaino",   NULL,            NULL, board_methods,  RP_DATA(board_sz), RP_FREE(ch_board_free) };
+    sf_ClassReg rp2040_cls = { "Rp2040",   "chaino.Chaino", NULL, rp2040_methods, 0,                 NULL                   };
+    sf_ClassReg rp2350_cls = { "Rp2350",   "chaino.Chaino", NULL, rp2350_methods, 0,                 NULL                   };
+    sf_ClassReg hana_cls   = { "Hana",     "rpp.Rp2040",    NULL, hana_methods,   0,                 NULL                   };
+    sf_ClassReg pin_cls    = { "Pin",      NULL,            NULL, pin_methods,    RP_DATA(pin_sz),   RP_FREE(rp_pin_free)   };
+    sf_ClassReg adc_cls    = { "Adc",      NULL,            NULL, adc_methods,    RP_DATA(adc_sz),   RP_FREE(rp_adc_free)   };
+    sf_ClassReg pwm_cls    = { "Pwm",      NULL,            NULL, pwm_methods,    RP_DATA(pwm_sz),   RP_FREE(rp_pwm_free)   };
+    sf_ClassReg neo_cls    = { "Neopixel", NULL,            NULL, neo_methods,    RP_DATA(neo_sz),   RP_FREE(rp_neo_free)   };
+    sf_ClassReg tone_cls   = { "Tone",     NULL,            NULL, tone_methods,   RP_DATA(tone_sz),  RP_FREE(ch_tone_free)  };
 
     int rc;
-    if ((rc = sf_module(S, "chaino", mod_members)) != SF_OK) return rc;
+    /* 1. Core 'chaino' module */
+    if ((rc = sf_module(S, "chaino", chaino_members)) != SF_OK) return rc;
     if ((rc = sf_moduleclass(S, "chaino", &board_cls)) != SF_OK) return rc;
-    if ((rc = sf_moduleclass(S, "chaino", &hana_cls)) != SF_OK) return rc;
-    if ((rc = sf_moduleclass(S, "chaino", &pin_cls)) != SF_OK) return rc;
-    if ((rc = sf_moduleclass(S, "chaino", &adc_cls)) != SF_OK) return rc;
-    if ((rc = sf_moduleclass(S, "chaino", &pwm_cls)) != SF_OK) return rc;
-    if ((rc = sf_moduleclass(S, "chaino", &neo_cls)) != SF_OK) return rc;
-    if ((rc = sf_moduleclass(S, "chaino", &tone_cls)) != SF_OK) return rc;
+
+    /* 2. RP2040 / RP2350 'rpp' module */
+    if ((rc = sf_module(S, "rpp", rpp_members)) != SF_OK) return rc;
+    if ((rc = sf_moduleclass(S, "rpp", &rp2040_cls)) != SF_OK) return rc;
+    if ((rc = sf_moduleclass(S, "rpp", &rp2350_cls)) != SF_OK) return rc;
+    if ((rc = sf_moduleclass(S, "rpp", &pin_cls)) != SF_OK) return rc;
+    if ((rc = sf_moduleclass(S, "rpp", &adc_cls)) != SF_OK) return rc;
+    if ((rc = sf_moduleclass(S, "rpp", &pwm_cls)) != SF_OK) return rc;
+    if ((rc = sf_moduleclass(S, "rpp", &neo_cls)) != SF_OK) return rc;
+    if ((rc = sf_moduleclass(S, "rpp", &tone_cls)) != SF_OK) return rc;
+
+    /* 3. Chaino Hana board 'hana' module (inherits rpp.Rp2040) */
+    if ((rc = sf_module(S, "hana", hana_members)) != SF_OK) return rc;
+    if ((rc = sf_moduleclass(S, "hana", &hana_cls)) != SF_OK) return rc;
+
+    /* 4. 1.3" SPI OLED 'oled' module */
+    static const sf_Reg oled_members[] = {
+        SF_NUM("ON",  1),
+        SF_NUM("OFF", 0),
+        SF_END
+    };
+
+    static const sf_Reg oled_board_methods[] = {
+        SF_FUNC("init",        RP_FN(ch_oled_init),          "|i"),
+        SF_FUNC("close",       RP_FN(ch_oled_close),         ""),
+        SF_FUNC("width",       RP_FN(ch_oled_width),         ""),
+        SF_FUNC("height",      RP_FN(ch_oled_height),        ""),
+        SF_FUNC("setFps",      RP_FN(ch_oled_setfps),        "i"),
+        SF_FUNC("getFps",      RP_FN(ch_oled_getfps),        ""),
+        SF_FUNC("setBg",       RP_FN(ch_oled_setbg),         "a"),
+        SF_FUNC("getBg",       RP_FN(ch_oled_getbg),         ""),
+        SF_FUNC("setContrast", RP_FN(ch_oled_setcontrast),   "n"),
+        SF_FUNC("setInvert",   RP_FN(ch_oled_setinvert),     "b"),
+        SF_FUNC("setRotation", RP_FN(ch_oled_setrotation),   "i"),
+        SF_FUNC("setPower",    RP_FN(ch_oled_setpower),      "b"),
+        SF_FUNC("freeze",      RP_FN(ch_oled_freeze),        "b"),
+        SF_FUNC("flush",       RP_FN(ch_oled_flush),         ""),
+        SF_FUNC("clear",       RP_FN(ch_oled_clear),         ""),
+        SF_FUNC("getCount",    RP_FN(ch_oled_getcount),      ""),
+        SF_FUNC("Rect",        RP_FN(ch_oled_fac_rect),      "ii|a"),
+        SF_FUNC("Circle",      RP_FN(ch_oled_fac_circle),    "i|a"),
+        SF_FUNC("RoundRect",   RP_FN(ch_oled_fac_roundrect), "ii|a"),
+        SF_FUNC("Polygon",     RP_FN(ch_oled_fac_polygon),   "ii|a"),
+        SF_FUNC("Shape",       RP_FN(ch_oled_fac_shape),     "l|a"),
+        SF_FUNC("Line",        RP_FN(ch_oled_fac_line),      "iiii|a"),
+        SF_FUNC("Text",        RP_FN(ch_oled_fac_text),      "s|a"),
+        SF_FUNC("DotMap",      RP_FN(ch_oled_fac_dotmap),    NULL),
+        SF_FUNC("Group",       RP_FN(ch_oled_fac_group),     ""),
+        SF_END
+    };
+
+    static const sf_Reg disp_methods[] = {
+        SF_FUNC("init",       RP_FN(ch_disp_init),      ""),
+        SF_FUNC("setX",       RP_FN(ch_disp_setx),      "n"),
+        SF_FUNC("getX",       RP_FN(ch_disp_getx),      ""),
+        SF_FUNC("setY",       RP_FN(ch_disp_sety),      "n"),
+        SF_FUNC("getY",       RP_FN(ch_disp_gety),      ""),
+        SF_FUNC("setXY",      RP_FN(ch_disp_setxy),     "nn"),
+        SF_FUNC("setAnchor",  RP_FN(ch_disp_setanchor), "nn"),
+        SF_FUNC("setAnchorX", RP_FN(ch_disp_setax),     "n"),
+        SF_FUNC("getAnchorX", RP_FN(ch_disp_getax),     ""),
+        SF_FUNC("setAnchorY", RP_FN(ch_disp_setay),     "n"),
+        SF_FUNC("getAnchorY", RP_FN(ch_disp_getay),     ""),
+        SF_FUNC("setRot",     RP_FN(ch_disp_setrot),    "n"),
+        SF_FUNC("getRot",     RP_FN(ch_disp_getrot),    ""),
+        SF_FUNC("setScale",   RP_FN(ch_disp_setscale),  "n"),
+        SF_FUNC("setScaleX",  RP_FN(ch_disp_setsx),     "n"),
+        SF_FUNC("getScaleX",  RP_FN(ch_disp_getsx),     ""),
+        SF_FUNC("setScaleY",  RP_FN(ch_disp_setsy),     "n"),
+        SF_FUNC("getScaleY",  RP_FN(ch_disp_getsy),     ""),
+        SF_FUNC("hide",       RP_FN(ch_disp_hide),      ""),
+        SF_FUNC("show",       RP_FN(ch_disp_show),      ""),
+        SF_FUNC("isShown",    RP_FN(ch_disp_isshown),   ""),
+        SF_FUNC("toFront",    RP_FN(ch_disp_tofront),   ""),
+        SF_FUNC("toBack",     RP_FN(ch_disp_toback),    ""),
+        SF_FUNC("remove",     RP_FN(ch_disp_remove),    ""),
+        SF_FUNC("setDx",      RP_FN(ch_disp_setdx),     "n"),
+        SF_FUNC("getDx",      RP_FN(ch_disp_getdx),     ""),
+        SF_FUNC("setDy",      RP_FN(ch_disp_setdy),     "n"),
+        SF_FUNC("getDy",      RP_FN(ch_disp_getdy),     ""),
+        SF_FUNC("setDrot",    RP_FN(ch_disp_setdrot),   "n"),
+        SF_FUNC("getDrot",    RP_FN(ch_disp_getdrot),   ""),
+        SF_FUNC("stopMove",   RP_FN(ch_disp_stopmove),  ""),
+        SF_FUNC("blink",      RP_FN(ch_disp_blink),     "n|n"),
+        SF_FUNC("stopBlink",  RP_FN(ch_disp_stopblink), ""),
+        SF_END
+    };
+
+    static const sf_Reg shape_methods[] = {
+        SF_FUNC("init",         RP_FN(ch_shape_init),         "ol|a"),
+        SF_FUNC("setColor",     RP_FN(ch_shape_setcolor),     "a"),
+        SF_FUNC("getColor",     RP_FN(ch_shape_getcolor),     ""),
+        SF_FUNC("setLineColor", RP_FN(ch_shape_setlinecolor), "a"),
+        SF_FUNC("getLineColor", RP_FN(ch_shape_getlinecolor), ""),
+        SF_FUNC("setLineWidth", RP_FN(ch_shape_setlinewidth), "i"),
+        SF_FUNC("getLineWidth", RP_FN(ch_shape_getlinewidth), ""),
+        SF_FUNC("getWidth",     RP_FN(ch_shape_getwidth),     ""),
+        SF_FUNC("getHeight",    RP_FN(ch_shape_getheight),    ""),
+        SF_FUNC("setPoints",    RP_FN(ch_shape_setpoints),    "l"),
+        SF_FUNC("getPoints",    RP_FN(ch_shape_getpoints),    ""),
+        SF_END
+    };
+
+    static const sf_Reg rect_methods[] = {
+        SF_FUNC("init",      RP_FN(ch_rect_init),      "oii|a"),
+        SF_FUNC("setWidth",  RP_FN(ch_rect_setwidth),  "i"),
+        SF_FUNC("setHeight", RP_FN(ch_rect_setheight), "i"),
+        SF_END
+    };
+
+    static const sf_Reg circle_methods[] = {
+        SF_FUNC("init",      RP_FN(ch_circle_init),      "oi|a"),
+        SF_FUNC("setRadius", RP_FN(ch_circle_setradius), "i"),
+        SF_FUNC("getRadius", RP_FN(ch_circle_getradius), ""),
+        SF_END
+    };
+
+    static const sf_Reg rr_methods[] = {
+        SF_FUNC("init",            RP_FN(ch_rr_init),      "oii|a"),
+        SF_FUNC("setWidth",        RP_FN(ch_rect_setwidth),  "i"),
+        SF_FUNC("setHeight",       RP_FN(ch_rect_setheight), "i"),
+        SF_FUNC("setCornerRadius", RP_FN(ch_rr_setcr),     "i"),
+        SF_FUNC("getCornerRadius", RP_FN(ch_rr_getcr),     ""),
+        SF_END
+    };
+
+    static const sf_Reg poly_methods[] = {
+        SF_FUNC("init",      RP_FN(ch_poly_init),        "oii|a"),
+        SF_FUNC("setRadius", RP_FN(ch_circle_setradius), "i"),
+        SF_FUNC("getRadius", RP_FN(ch_circle_getradius), ""),
+        SF_FUNC("setSides",  RP_FN(ch_poly_setsides),    "i"),
+        SF_FUNC("getSides",  RP_FN(ch_poly_getsides),    ""),
+        SF_END
+    };
+
+    static const sf_Reg line_methods[] = {
+        SF_FUNC("init",    RP_FN(ch_line_init),    "oiiii|a"),
+        SF_FUNC("setFrom", RP_FN(ch_line_setfrom), "ii"),
+        SF_FUNC("setTo",   RP_FN(ch_line_setto),   "ii"),
+        SF_END
+    };
+
+    static const sf_Reg text_methods[] = {
+        SF_FUNC("init",           RP_FN(ch_text_init),       "os|a"),
+        SF_FUNC("setText",        RP_FN(ch_text_settext),    "s"),
+        SF_FUNC("getText",        RP_FN(ch_text_gettext),    ""),
+        SF_FUNC("setColor",       RP_FN(ch_shape_setcolor),  "a"),
+        SF_FUNC("getColor",       RP_FN(ch_shape_getcolor),  ""),
+        SF_FUNC("setFont",        RP_FN(ch_text_setfont),    "s|i"),
+        SF_FUNC("getFont",        RP_FN(ch_text_getfont),    ""),
+        SF_FUNC("setFontSize",    RP_FN(ch_text_setfontsize),"i"),
+        SF_FUNC("getFontSize",    RP_FN(ch_text_getfontsize),""),
+        SF_FUNC("setWidth",       RP_FN(ch_text_setwidth),   "|i"),
+        SF_FUNC("setLineSpacing", RP_FN(ch_text_setlinesp),  "i"),
+        SF_FUNC("getLineSpacing", RP_FN(ch_text_getlinesp),  ""),
+        SF_FUNC("getWidth",       RP_FN(ch_shape_getwidth),  ""),
+        SF_FUNC("getHeight",      RP_FN(ch_shape_getheight), ""),
+        SF_END
+    };
+
+    static const sf_Reg dot_methods[] = {
+        SF_FUNC("init",      RP_FN(ch_dot_init),       NULL),
+        SF_FUNC("point",     RP_FN(ch_dot_point),      "iia"),
+        SF_FUNC("getPoint",  RP_FN(ch_dot_getpoint),   "ii"),
+        SF_FUNC("clear",     RP_FN(ch_dot_clear),      "|a"),
+        SF_FUNC("getWidth",  RP_FN(ch_shape_getwidth), ""),
+        SF_FUNC("getHeight", RP_FN(ch_shape_getheight),""),
+        SF_END
+    };
+
+    static const sf_Reg grp_methods[] = {
+        SF_FUNC("init",           RP_FN(ch_grp_init),           "o"),
+        SF_FUNC("add",            RP_FN(ch_grp_add),            "o*"),
+        SF_FUNC("clear",          RP_FN(ch_grp_clear),          ""),
+        SF_FUNC("getChild",       RP_FN(ch_grp_getchild),       "i"),
+        SF_FUNC("getNumChildren", RP_FN(ch_grp_getnumchildren), ""),
+        SF_END
+    };
+
+    sf_ClassReg oled_cls   = { "Oled",      "chaino.Chaino", NULL, oled_board_methods, 0,                    NULL                };
+    sf_ClassReg disp_cls   = { "Display",   NULL,            NULL, disp_methods,       RP_DATA(oled_obj_sz), RP_FREE(ch_disp_free) };
+    sf_ClassReg shape_cls  = { "Shape",     "oled.Display",  NULL, shape_methods,      0,                    NULL                };
+    sf_ClassReg rect_cls   = { "Rect",      "oled.Shape",    NULL, rect_methods,       0,                    NULL                };
+    sf_ClassReg circle_cls = { "Circle",    "oled.Shape",    NULL, circle_methods,     0,                    NULL                };
+    sf_ClassReg rr_cls     = { "RoundRect", "oled.Shape",    NULL, rr_methods,         0,                    NULL                };
+    sf_ClassReg poly_cls   = { "Polygon",   "oled.Shape",    NULL, poly_methods,       0,                    NULL                };
+    sf_ClassReg line_cls   = { "Line",      "oled.Shape",    NULL, line_methods,       0,                    NULL                };
+    sf_ClassReg text_cls   = { "Text",      "oled.Display",  NULL, text_methods,       0,                    NULL                };
+    sf_ClassReg dot_cls    = { "DotMap",    "oled.Display",  NULL, dot_methods,        0,                    NULL                };
+    sf_ClassReg grp_cls    = { "Group",     "oled.Display",  NULL, grp_methods,        0,                    NULL                };
+
+    if ((rc = sf_module(S, "oled", oled_members)) != SF_OK) return rc;
+    if ((rc = sf_moduleclass(S, "oled", &oled_cls)) != SF_OK) return rc;
+    if ((rc = sf_moduleclass(S, "oled", &disp_cls)) != SF_OK) return rc;
+    if ((rc = sf_moduleclass(S, "oled", &shape_cls)) != SF_OK) return rc;
+    if ((rc = sf_moduleclass(S, "oled", &rect_cls)) != SF_OK) return rc;
+    if ((rc = sf_moduleclass(S, "oled", &circle_cls)) != SF_OK) return rc;
+    if ((rc = sf_moduleclass(S, "oled", &rr_cls)) != SF_OK) return rc;
+    if ((rc = sf_moduleclass(S, "oled", &poly_cls)) != SF_OK) return rc;
+    if ((rc = sf_moduleclass(S, "oled", &line_cls)) != SF_OK) return rc;
+    if ((rc = sf_moduleclass(S, "oled", &text_cls)) != SF_OK) return rc;
+    if ((rc = sf_moduleclass(S, "oled", &dot_cls)) != SF_OK) return rc;
+    if ((rc = sf_moduleclass(S, "oled", &grp_cls)) != SF_OK) return rc;
     return SF_OK;
 }
 

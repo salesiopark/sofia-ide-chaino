@@ -1,6 +1,7 @@
 /* Chaino I2C binary protocol v1 implementation (Master RPC + Cleanup RPC + Slave service loop). */
 #include "chaino_proto.h"
 #include "chaino_dev.h"
+#include "chaino_oled_engine.h"
 #include "rp_flash.h"
 #include "rp_hal.h"
 #include "rp_proto.h"
@@ -20,6 +21,19 @@ uint16_t chaino_crc16(const uint8_t *data, size_t len) {
         }
     }
     return crc;
+}
+
+void chaino_put_f32(uint8_t *p, float v) {
+    uint32_t u = 0;
+    memcpy(&u, &v, 4);
+    rp_put_u32(p, u);
+}
+
+float chaino_get_f32(const uint8_t *p) {
+    uint32_t u = rp_get_u32(p);
+    float v = 0.0f;
+    memcpy(&v, &u, 4);
+    return v;
 }
 
 void chaino_put_f64(uint8_t *p, double v) {
@@ -261,6 +275,7 @@ static int master_rpc_internal(uint8_t addr, uint8_t op, uint32_t session_id,
             }
 
             if (resp.status == CH_ST_NO_REQ ||
+                resp.op != req.op ||
                 resp.session_id != req.session_id || resp.seq != req.seq) {
                 if (rx_stale_retries < 12) {
                     rx_stale_retries++;
@@ -484,6 +499,7 @@ void chaino_slave_init(uint8_t self_addr, const char *fw_version) {
 
 void chaino_slave_reset_session(void) {
     chaino_dev_reset();
+    chaino_oled_reset(1);
     g_slave_active_session = 0u;
     slave_clear_cache();
 }
@@ -537,6 +553,7 @@ static void slave_execute_op(const ch_Frame *req, ch_Frame *resp) {
                 break;
             }
             chaino_dev_reset();
+            chaino_oled_reset(0);
             slave_clear_cache();
             g_slave_active_session = req->session_id;
             size_t n = strlen(CH_WHO_NAME);
@@ -548,6 +565,7 @@ static void slave_execute_op(const ch_Frame *req, ch_Frame *resp) {
         case CH_OP_SESSION_END: {
             if (req->session_id == 0u || req->session_id == g_slave_active_session) {
                 chaino_dev_reset();
+                chaino_oled_reset(1);
                 g_slave_active_session = 0u;
                 slave_clear_cache(); /* BUG-13: invalidate prior session's cached response */
             }
@@ -731,6 +749,138 @@ static void slave_execute_op(const ch_Frame *req, ch_Frame *resp) {
             if (req->len >= 1u) chaino_dev_neo_close(req->payload[0]);
             return;
         }
+
+        /* ---- 1.3" SPI OLED Retained-Mode Engine (0x60..0x6C) ---- */
+#if CH_HAS_LOCAL_OLED
+        case CH_OP_OLED_OPEN: {
+            chaino_oled_open();
+            ch_OledConfig cur;
+            chaino_oled_config(0u, NULL, &cur, rp_hal_micros(), NULL, 0u);
+            rp_put_u16(resp->payload + 0, CH_OLED_WIDTH);
+            rp_put_u16(resp->payload + 2, CH_OLED_HEIGHT);
+            resp->payload[4] = CH_OLED_MAX_OBJS;
+            resp->payload[5] = cur.fps;
+            resp->payload[6] = cur.flags;
+            resp->len = 7u;
+            return;
+        }
+        case CH_OP_OLED_CLOSE: {
+            chaino_oled_close();
+            return;
+        }
+        case CH_OP_OLED_CONFIG: {
+            if (req->len < 5u) { snprintf(err, sizeof(err), "bad OLED_CONFIG"); rc = -1; break; }
+            ch_OledConfig inc = { req->payload[1], req->payload[2], req->payload[3], req->payload[4] };
+            ch_OledConfig outc;
+            rc = chaino_oled_config(req->payload[0], &inc, &outc, rp_hal_micros(), err, sizeof(err));
+            if (rc == 0) {
+                resp->payload[0] = outc.fps;
+                resp->payload[1] = outc.bg;
+                resp->payload[2] = outc.contrast;
+                resp->payload[3] = outc.flags;
+                resp->payload[4] = chaino_oled_count();
+                resp->len = 5u;
+            }
+            break;
+        }
+        case CH_OP_OLED_CLEAR: {
+            chaino_oled_clear();
+            return;
+        }
+        case CH_OP_OLED_FLUSH: {
+            chaino_oled_flush(rp_hal_micros());
+            return;
+        }
+        case CH_OP_OLED_OBJ_NEW: {
+            if (req->len < 10u) { snprintf(err, sizeof(err), "bad OLED_OBJ_NEW"); rc = -1; break; }
+            uint32_t h = 0u;
+            int16_t p0 = (int16_t)rp_get_u16(req->payload + 2);
+            int16_t p1 = (int16_t)rp_get_u16(req->payload + 4);
+            int16_t p2 = (int16_t)rp_get_u16(req->payload + 6);
+            int16_t p3 = (int16_t)rp_get_u16(req->payload + 8);
+            rc = chaino_oled_obj_new(req->payload[0], req->payload[1], p0, p1, p2, p3, &h, err, sizeof(err));
+            if (rc == 0) {
+                rp_put_u32(resp->payload, h);
+                resp->len = 4u;
+            }
+            break;
+        }
+        case CH_OP_OLED_OBJ_REMOVE: {
+            if (req->len < 4u) { snprintf(err, sizeof(err), "bad OLED_OBJ_REMOVE"); rc = -1; break; }
+            chaino_oled_obj_remove(rp_get_u32(req->payload));
+            return;
+        }
+        case CH_OP_OLED_OBJ_XFORM: {
+            if (req->len < 34u) { snprintf(err, sizeof(err), "bad OLED_OBJ_XFORM"); rc = -1; break; }
+            uint32_t h = rp_get_u32(req->payload + 0);
+            uint8_t mask = req->payload[4];
+            float vals[7];
+            for (int i = 0; i < 7; i++) vals[i] = chaino_get_f32(req->payload + 6 + i * 4);
+            rc = chaino_oled_obj_set_xform(h, mask, vals, err, sizeof(err));
+            break;
+        }
+        case CH_OP_OLED_OBJ_STYLE: {
+            if (req->len < 22u) { snprintf(err, sizeof(err), "bad OLED_OBJ_STYLE"); rc = -1; break; }
+            uint32_t h = rp_get_u32(req->payload + 0);
+            uint16_t mask = rp_get_u16(req->payload + 4);
+            int16_t p0 = (int16_t)rp_get_u16(req->payload + 14);
+            int16_t p1 = (int16_t)rp_get_u16(req->payload + 16);
+            int16_t p2 = (int16_t)rp_get_u16(req->payload + 18);
+            int16_t p3 = (int16_t)rp_get_u16(req->payload + 20);
+            rc = chaino_oled_obj_set_style(h, mask,
+                                           req->payload[6], req->payload[7], req->payload[8], req->payload[9],
+                                           req->payload[10], req->payload[11], (int8_t)req->payload[12],
+                                           p0, p1, p2, p3, err, sizeof(err));
+            break;
+        }
+        case CH_OP_OLED_OBJ_MOTION: {
+            if (req->len < 26u) { snprintf(err, sizeof(err), "bad OLED_OBJ_MOTION"); rc = -1; break; }
+            uint32_t h = rp_get_u32(req->payload + 0);
+            uint8_t mask = req->payload[4];
+            float dx = chaino_get_f32(req->payload + 6);
+            float dy = chaino_get_f32(req->payload + 10);
+            float drot = chaino_get_f32(req->payload + 14);
+            float bsec = chaino_get_f32(req->payload + 18);
+            uint32_t bcnt = rp_get_u32(req->payload + 22);
+            rc = chaino_oled_obj_set_motion(h, mask, dx, dy, drot, bsec, bcnt, err, sizeof(err));
+            break;
+        }
+        case CH_OP_OLED_OBJ_DATA: {
+            if (req->len < 10u) { snprintf(err, sizeof(err), "bad OLED_OBJ_DATA"); rc = -1; break; }
+            uint32_t h = rp_get_u32(req->payload + 0);
+            uint8_t tx_id = req->payload[4];
+            uint8_t subop = req->payload[5];
+            uint8_t flags = req->payload[6];
+            uint16_t off = rp_get_u16(req->payload + 7);
+            uint8_t dlen = req->payload[9];
+            if ((size_t)req->len < 10u + (size_t)dlen) {
+                snprintf(err, sizeof(err), "truncated OLED_OBJ_DATA");
+                rc = -1;
+                break;
+            }
+            rc = chaino_oled_obj_data(h, tx_id, subop, flags, off, req->payload + 10, dlen, err, sizeof(err));
+            break;
+        }
+        case CH_OP_OLED_OBJ_GET: {
+            if (req->len < 9u) { snprintf(err, sizeof(err), "bad OLED_OBJ_GET"); rc = -1; break; }
+            uint32_t h = rp_get_u32(req->payload + 0);
+            uint8_t q = req->payload[4];
+            int16_t a0 = (int16_t)rp_get_u16(req->payload + 5);
+            int16_t a1 = (int16_t)rp_get_u16(req->payload + 7);
+            uint8_t olen = 0u;
+            rc = chaino_oled_obj_get(h, q, a0, a1, resp->payload, &olen, err, sizeof(err));
+            if (rc == 0) resp->len = olen;
+            break;
+        }
+        case CH_OP_OLED_GROUP_OP: {
+            if (req->len < 9u) { snprintf(err, sizeof(err), "bad OLED_GROUP_OP"); rc = -1; break; }
+            uint32_t gh = rp_get_u32(req->payload + 0);
+            uint8_t subop = req->payload[4];
+            uint32_t ch = rp_get_u32(req->payload + 5);
+            rc = chaino_oled_group_op(gh, subop, ch, err, sizeof(err));
+            break;
+        }
+#endif
 
         default:
             snprintf(err, sizeof(err), "unsupported op 0x%02X", req->op);

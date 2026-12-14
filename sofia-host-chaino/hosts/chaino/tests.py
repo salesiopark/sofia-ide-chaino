@@ -360,7 +360,7 @@ def test_ab_slots_tlv_and_standalone_boot():
         check(info.get('role') == 'master', f'Expected role=master, got {info}')
         check(info.get('chain_addr') == 0x40, f'Expected chain_addr=0x40, got {info}')
         legacy_info = cl.hello(ext=False)
-        check('host_id' not in legacy_info and legacy_info['fw_version'] == '0.3.1-sim',
+        check('host_id' not in legacy_info and legacy_info['fw_version'] == '0.4.0-sim',
               f'Legacy HELLO should omit TLV: {legacy_info}')
     finally:
         tx.close()
@@ -434,18 +434,46 @@ def test_async_stop_busy_loop():
 
 
 def test_inheritance_and_pin_contracts():
-    print('[4/12] Testing Chaino/Hana inheritance & Pin contracts ...', flush=True)
+    print('[4/12] Testing multi-module Chaino/Rp2040/Rp2350/Hana inheritance & Pin contracts ...', flush=True)
     code = """
 import chaino as ch
+import rpp
+import hana
 
--- Local Hana inherits Chaino
-let h = ch.Hana()
+-- Constant aliases match between rpp and hana
+assert(hana.OUT == rpp.OUT and hana.IN == rpp.IN, "pin const aliases")
+assert(hana.IN_PULL_UP == rpp.IN_PULL_UP and hana.IN_PULL_DOWN == rpp.IN_PULL_DOWN, "pull const aliases")
+assert(hana.GRB == rpp.GRB and hana.GRBW == rpp.GRBW, "neo const aliases")
+
+-- Local Hana inherits rpp.Rp2040 -> chaino.Chaino
+let h = hana.Hana()
+assert(isObj(h, hana.Hana), "isObj Hana")
+assert(isObj(h, rpp.Rp2040), "isObj Rp2040")
+assert(isObj(h, ch.Chaino), "isObj Chaino")
 assert(h.getAddr() == 0, "local addr")
 assert(h.isLocal() == true, "isLocal")
 assert(h.who() == "Chaino_Hana", "who hana")
-assert(h.getVersion() == "0.3.1-sim", "version")
+assert(h.getVersion() == "0.4.0-sim", "version")
 assert(h.ping() == true, "ping")
 assert(h.tempC() > 20 and h.tempC() < 30, "tempC")
+
+-- Direct rpp.Rp2040() board works and controls GPIO
+let rp = rpp.Rp2040()
+assert(isObj(rp, rpp.Rp2040) and isObj(rp, ch.Chaino) and not isObj(rp, hana.Hana), "Rp2040 hierarchy")
+let rp_pin = rp.Pin(14, rpp.OUT, true)
+assert(rp_pin.read() == true, "Rp2040 Pin HIGH")
+rp_pin.close()
+rp.close()
+
+-- Local rpp.Rp2350() rejected cleanly on RP2040 firmware
+let ok_2350, e_2350 = pcall(func() rpp.Rp2350() end)
+assert(not ok_2350 and e_2350:contains("RP2350"), 'Rp2350 local must fail cleanly: {e_2350}')
+
+-- Generic chaino.Chaino() lacks GPIO capability so rpp.Pin(base, ...) must fail
+let base = ch.Chaino()
+let ok_base_pin, e_base_pin = pcall(func() rpp.Pin(base, 15, rpp.OUT) end)
+assert(not ok_base_pin and e_base_pin:contains("GPIO"), 'Chaino base must not allow Pin: {e_base_pin}')
+base.close()
 
 -- Future expansion module subclassing chaino.Chaino in Sofia
 class CustomModule(ch.Chaino)
@@ -458,24 +486,24 @@ assert(cm.tag() == "Chaino_Hana@0", "subclass inherits Chaino")
 
 -- Pin contracts
 let p = h.Pin(15)
-assert(p.getMode() == ch.IN, "default IN")
+assert(p.getMode() == hana.IN, "default IN")
 let ok1, e1 = pcall(func() p.write(true) end)
 assert(not ok1, "write on IN must fail")
 
-p.setMode(ch.OUT, true)
-assert(p.getMode() == ch.OUT, "mode OUT")
+p.setMode(hana.OUT, true)
+assert(p.getMode() == hana.OUT, "mode OUT")
 assert(p.read() == true, "initial HIGH")
 p.toggle()
 assert(p.read() == false, "toggle LOW")
 
 -- Conflict with same pin
-let ok2, e2 = pcall(func() h.Pin(15, ch.OUT) end)
+let ok2, e2 = pcall(func() h.Pin(15, hana.OUT) end)
 assert(not ok2, "duplicate pin must fail")
 
 -- Reserved I2C/M-S pin on Hana (GP2, GP3, GP8)
-let ok3, _ = pcall(func() h.Pin(2, ch.OUT) end)
+let ok3, _ = pcall(func() h.Pin(2, hana.OUT) end)
 assert(not ok3, "GP2 reserved for I2C1 SDA")
-let ok4, _ = pcall(func() h.Pin(8, ch.IN) end)
+let ok4, _ = pcall(func() h.Pin(8, hana.IN) end)
 assert(not ok4, "GP8 reserved for M/S switch")
 
 -- Close idempotency & reopen
@@ -483,20 +511,19 @@ p.close()
 p.close()
 let ok5, _ = pcall(func() p.read() end)
 assert(not ok5, "read after close must fail")
-let p2 = h.Pin(15, ch.OUT, false)
+let p2 = h.Pin(15, hana.OUT, false)
 assert(p2.read() == false, "reopen after close")
 p2.close()
 
 -- onChange on IN vs setMode(OUT) guard
-let btn = h.Pin(14, ch.IN_PULL_UP)
+let btn = h.Pin(14, hana.IN_PULL_UP)
 btn.onChange(func(v) end)
-let ok6, _ = pcall(func() btn.setMode(ch.OUT) end)
+let ok6, _ = pcall(func() btn.setMode(hana.OUT) end)
 assert(not ok6, "setMode(OUT) while onChange active must fail")
 btn.onChange()
-btn.setMode(ch.OUT, true)
+btn.setMode(hana.OUT, true)
 btn.close()
 
--- Legacy import rp2040 not present
 print("INHERIT_PIN_OK")
 """
     r = run_inline(code, board='hana')
@@ -507,8 +534,8 @@ print("INHERIT_PIN_OK")
 def test_adc_contracts():
     print('[5/12] Testing Adc contracts (Pico GP26..28 & Hana GP29 ADC3) ...', flush=True)
     code_hana = """
-import chaino as ch
-let h = ch.Hana()
+import hana
+let h = hana.Hana()
 let a26 = h.Adc(26)
 let a28 = h.Adc(28)
 let a29 = h.Adc(29)
@@ -525,8 +552,8 @@ print("ADC_HANA_OK")
     check(rh.returncode == 0 and 'ADC_HANA_OK' in rh.stdout, f'Hana ADC failed:\n{rh.stdout}\n{rh.stderr}')
 
     code_pico = """
-import chaino as ch
-let p = ch.Hana()
+import rpp
+let p = rpp.Rp2040()
 assert(p.who() == "Chaino_Pico", "pico profile")
 let ok29, _ = pcall(func() p.Adc(29) end)
 assert(not ok29, "Pico must reject GP29 ADC")
@@ -543,8 +570,8 @@ print("ADC_PICO_OK")
 def test_pwm_contracts():
     print('[6/12] Testing Pwm contracts ...', flush=True)
     code = """
-import chaino as ch
-let h = ch.Hana()
+import hana
+let h = hana.Hana()
 let a = h.Pwm(14, 1000)
 a.setDuty(0.5)
 let b = h.Pwm(15, 1000)
@@ -581,7 +608,8 @@ def test_tone_and_note():
         env = dict(os.environ, SOFIA_SIM_TONE_TRACE=trace_file)
         code = """
 import chaino as ch
-let h = ch.Hana()
+import hana
+let h = hana.Hana()
 
 -- ch.note() English & Korean
 let a4 = ch.note('A4')
@@ -642,8 +670,8 @@ def test_neopixel_contracts():
         trace_file = os.path.join(td, 'neo.log')
         env = dict(os.environ, SOFIA_SIM_NEOPIXEL_TRACE=trace_file)
         code = """
-import chaino as ch
-let h = ch.Hana()
+import hana
+let h = hana.Hana()
 
 -- GRB default, brightness default 1.0, initial blanking frame
 let n1 = h.Neopixel(16, 2)
@@ -662,13 +690,13 @@ assert(rgb[0] == 0x12 and rgb[1] == 0x34 and rgb[2] == 0x56, "canonical preserve
 n1.show()
 
 -- GRBW packing test: R=0x12 G=0x34 B=0x56 W=0x78 -> 0x34125678
-let n2 = h.Neopixel(14, 1, ch.GRBW)
+let n2 = h.Neopixel(14, 1, hana.GRBW)
 n2.set(0, 0x12, 0x34, 0x56, 0x78)
 n2.show()
 
--- Invalid order constant (ch.OUT = 0 must not alias GRB = 10)
-let ok_ord, _ = pcall(func() h.Neopixel(15, 1, ch.OUT) end)
-assert(not ok_ord, "ch.OUT must be rejected as Neopixel order")
+-- Invalid order constant (hana.OUT = 0 must not alias GRB = 10)
+let ok_ord, _ = pcall(func() h.Neopixel(15, 1, hana.OUT) end)
+assert(not ok_ord, "hana.OUT must be rejected as Neopixel order")
 
 -- 4 SM limit (n1, n2 + n3, n4 ok; 5th fails)
 let n3 = h.Neopixel(15, 1)
@@ -775,25 +803,26 @@ def test_s2_virtual_i2c_bus_basic():
         env = dict(os.environ, SOFIA_SIM_I2C_BUS=bus.spec)
         code = """
 import chaino as ch
+import hana
 
 let found = ch.scan()
 assert(len(found) == 2 and found[0] == 0x41 and found[1] == 0x42, "ch.scan() mismatch")
 
 -- Missing node error includes scan hint
-let ok_miss, emsg = pcall(func() ch.Hana(0x45) end)
+let ok_miss, emsg = pcall(func() hana.Hana(0x45) end)
 assert(not ok_miss, "missing node 0x45 must fail")
 assert(emsg:contains("0x41") and emsg:contains("0x42"), 'hint missing: {emsg}')
 
 -- Remote Hana at 0x41
-let s1 = ch.Hana(0x41)
+let s1 = hana.Hana(0x41)
 assert(s1.getAddr() == 0x41 and s1.isLocal() == false, "remote addr")
 assert(s1.who() == "Chaino_Hana", "remote who")
-assert(s1.getVersion() == "0.3.1-sim", "remote version")
+assert(s1.getVersion() == "0.4.0-sim", "remote version")
 assert(s1.ping() == true, "remote ping")
 assert(s1.tempC() == 24.5, "remote tempC")
 
 -- Remote Pin
-let rpin = s1.Pin(15, ch.OUT, true)
+let rpin = s1.Pin(15, hana.OUT, true)
 assert(rpin.read() == true, "remote pin HIGH")
 rpin.toggle()
 assert(rpin.read() == false, "remote pin toggled LOW")
@@ -833,8 +862,8 @@ let ok_neo9, _ = pcall(func() s1.Neopixel(16, 9) end)
 assert(not ok_neo9, "remote Neopixel > 8 must fail")
 
 -- Second slave at 0x42
-let s2 = ch.Hana(0x42)
-let p2 = s2.Pin(15, ch.OUT, false)
+let s2 = hana.Hana(0x42)
+let p2 = s2.Pin(15, hana.OUT, false)
 p2.write(true)
 assert(p2.read() == true, "slave2 pin HIGH")
 -- Leave p2 open to verify SESSION_END cleans up on Master exit!
@@ -846,7 +875,7 @@ print("S2_BASIC_OK")
               f'S2 basic failed (rc={r.returncode}):\nSTDOUT:\n{r.stdout}\nSTDERR:\n{r.stderr}')
 
         # Verify SESSION_END released p2 on slave 0x42 so a new Master session can open GP15 cleanly!
-        r2 = run_inline('import chaino as ch\nlet s2 = ch.Hana(0x42)\nlet p = s2.Pin(15, ch.OUT)\np.close()\nprint("CLEANUP_OK")\n',
+        r2 = run_inline('import hana\nlet s2 = hana.Hana(0x42)\nlet p = s2.Pin(15, hana.OUT)\np.close()\nprint("CLEANUP_OK")\n',
                         board='hana', env=env)
         check(r2.returncode == 0 and 'CLEANUP_OK' in r2.stdout,
               f'SESSION_END cleanup failed:\n{r2.stdout}\n{r2.stderr}')
@@ -891,9 +920,9 @@ def test_s2_fault_injection_and_slave_persistence():
                 bug2_sf = os.path.join(td, 'bug2.sf')
                 with open(bug2_sf, 'w', encoding='utf-8') as f:
                     f.write("""
-import chaino as ch
-let s = ch.Hana(0x40)
-let p = s.Pin(15, ch.OUT, false)
+import hana
+let s = hana.Hana(0x40)
+let p = s.Pin(15, hana.OUT, false)
 -- Next toggle will see corrupted read response + BUSY + bus error -> must still toggle ONCE (false -> true)
 p.toggle()
 assert(p.read() == true, "BUG-2: toggle executed more than once!")
@@ -939,8 +968,9 @@ print("FAULT_DEDUP_AND_SETADDR_OK")
             with open(reboot_sf, 'w', encoding='utf-8') as f:
                 f.write("""
 import chaino as ch
-let s = ch.Hana(0x43)
-let p = s.Pin(15, ch.OUT, true)
+import hana
+let s = hana.Hana(0x43)
+let p = s.Pin(15, hana.OUT, true)
 print("READY_FOR_REBOOT")
 ch.sleep(250)
 let ok, msg = pcall(func() p.toggle() end)
@@ -997,8 +1027,9 @@ def test_bug01_stop_and_rerun_remote_cleanup():
             with open(sf, 'w', encoding='utf-8') as f:
                 f.write("""
 import chaino as ch
-let sub = ch.Hana(0x41)
-let led = sub.Pin(15, ch.OUT, true)
+import hana
+let sub = hana.Hana(0x41)
+let led = sub.Pin(15, hana.OUT, true)
 print("REMOTE_HIGH_READY")
 ch.sleep(3000)
 """)
@@ -1094,14 +1125,14 @@ def test_bug03_04_05_07_08_and_n2():
     print('[14/16] Regression BUG-03/04/05/07/08 & N2 (scan cap, busy NACK, addr bounds, Pico GP2/3, active/saved addr, session 0) ...', flush=True)
     # --- BUG-07: Pico profile must reject GP2 & GP3 (reserved for I2C1) ---
     r_pico = run_inline("""
-import chaino as ch
-let p = ch.Hana()
-let ok2, _ = pcall(func() p.Pin(2, ch.OUT) end)
-let ok3, _ = pcall(func() p.Pin(3, ch.OUT) end)
+import rpp
+let p = rpp.Rp2040()
+let ok2, _ = pcall(func() p.Pin(2, rpp.OUT) end)
+let ok3, _ = pcall(func() p.Pin(3, rpp.OUT) end)
 assert(not ok2, "Pico must reject GP2")
 assert(not ok3, "Pico must reject GP3")
 -- N5: user-facing argument index in error (not shifted to argument 2)
-let ok99, e99 = pcall(func() p.Pin(99, ch.OUT) end)
+let ok99, e99 = pcall(func() p.Pin(99, rpp.OUT) end)
 assert(not ok99 and e99:contains("argument 1 of Pin"), 'N5 arg index mismatch: {e99}')
 print("BUG07_N5_OK")
 """, board='pico')
@@ -1145,9 +1176,10 @@ print("BUG07_N5_OK")
         env3 = dict(os.environ, SOFIA_SIM_I2C_BUS=bus3.spec)
         r3 = run_inline("""
 import chaino as ch
+import hana
 let found = ch.scan()
 assert(len(found) == 35, 'expected all 35 slaves, got {len(found)}')
-let ok, msg = pcall(func() ch.Hana(0x70) end)
+let ok, msg = pcall(func() hana.Hana(0x70) end)
 assert(not ok and msg:contains("+27 more"), 'expected bounded hint (+27 more), got: {msg}')
 print("BUG03_OK")
 """, board='hana', env=env3)
@@ -1237,9 +1269,9 @@ def test_bug06_remote_close_failure_and_retry():
             sf = os.path.join(td, 'b06.sf')
             with open(sf, 'w', encoding='utf-8') as f:
                 f.write("""
-import chaino as ch
-let s = ch.Hana(0x41)
-let p = s.Pin(15, ch.OUT, true)
+import hana
+let s = hana.Hana(0x41)
+let p = s.Pin(15, hana.OUT, true)
 print("PIN_OPENED")
 -- First close() will hit 3 consecutive bus errors -> must fail and keep p open!
 let ok1, e1 = pcall(func() p.close() end)
@@ -1249,7 +1281,7 @@ assert(p.read() == true, "BUG-06: p was closed despite failed remote close")
 -- Retry close() now that fault budget is exhausted -> succeeds!
 p.close()
 -- Reopen GP15 immediately -> succeeds!
-let p2 = s.Pin(15, ch.OUT, false)
+let p2 = s.Pin(15, hana.OUT, false)
 p2.close()
 print("BUG06_RETRY_OK")
 """)
@@ -1277,8 +1309,9 @@ print("BUG06_RETRY_OK")
             with open(sf_exp, 'w', encoding='utf-8') as f:
                 f.write("""
 import chaino as ch
-let s = ch.Hana(0x41)
-let p = s.Pin(15, ch.OUT, true)
+import hana
+let s = hana.Hana(0x41)
+let p = s.Pin(15, hana.OUT, true)
 print("READY_REBOOT_CLOSE")
 ch.sleep(250)
 p.close()
@@ -1334,8 +1367,9 @@ def test_bug02_ide_shift_f5_graceful_stop():
         with open(sf, 'w', encoding='utf-8') as f:
             f.write("""
 import chaino as ch
-let sub = ch.Hana(0x41)
-let led = sub.Pin(15, ch.OUT, true)
+import hana
+let sub = hana.Hana(0x41)
+let led = sub.Pin(15, hana.OUT, true)
 print("IDE_RUNNING_REMOTE_HIGH")
 ch.sleep(5000)
 """)
@@ -1747,8 +1781,9 @@ def test_bug14_remote_cleanup_failure_visibility():
         with open(sf_long, 'w', encoding='utf-8') as f:
             f.write("""
 import chaino as ch
-let sub = ch.Hana(0x40)
-let led = sub.Pin(15, ch.OUT, true)
+import hana
+let sub = hana.Hana(0x40)
+let led = sub.Pin(15, hana.OUT, true)
 print("HIGH_0x40")
 ch.sleep(3000)
 """)
@@ -1756,8 +1791,9 @@ ch.sleep(3000)
         with open(sf_short, 'w', encoding='utf-8') as f:
             f.write("""
 import chaino as ch
-let sub = ch.Hana(0x40)
-let led = sub.Pin(15, ch.OUT, true)
+import hana
+let sub = hana.Hana(0x40)
+let led = sub.Pin(15, hana.OUT, true)
 print("SHORT_HIGH_0x40")
 ch.sleep(20)
 """)
@@ -1922,6 +1958,224 @@ runner.run(plan).then(() => {{
             bus.close()
 
 
+def test_oled_local_shapes_motion_and_lifecycle():
+    print('[21/22] Testing local Chaino_Oled (4MHz SPI, Display/Shape/Text/DotMap/Group, >256 handle reuse, motion) ...', flush=True)
+    # 1. Hostlist hash must match identically across pico, hana, and oled simulators
+    hashes = {}
+    for brd in ('pico', 'hana', 'oled'):
+        tx = chaino.SimTransport(board=brd)
+        try:
+            cl = chaino.ChainoClient(tx)
+            info = cl.hello(ext=True)
+            hashes[brd] = info['host_api_hash']
+        finally:
+            tx.close()
+    check(hashes['pico'] == hashes['hana'] == hashes['oled'], f'Hostlist hash mismatch across boards: {hashes}')
+
+    # 2. Non-OLED board (hana) must reject local oled.Oled() cleanly
+    r_no = run_inline("""
+import oled
+let ok, msg = pcall(func() oled.Oled() end)
+assert(not ok and msg:contains("no local OLED"), 'expected no local OLED error, got: {msg}')
+print("HANA_NO_OLED_OK")
+""", board='hana')
+    check(r_no.returncode == 0 and 'HANA_NO_OLED_OK' in r_no.stdout,
+          f'Non-OLED guard failed:\n{r_no.stdout}\n{r_no.stderr}')
+
+    # 3. Full local Chaino_Oled API, pin reservation, Group/reparent/cycle, >256 handle reuse, fixed FPS motion
+    with tempfile.TemporaryDirectory(prefix='chaino-oled-') as td:
+        trace_file = os.path.join(td, 'oled.log')
+        env = dict(os.environ, SOFIA_SIM_OLED_TRACE=trace_file)
+        code = """
+import chaino as ch
+import rpp
+import oled
+
+let scr = oled.Oled()
+assert(isObj(scr, ch.Chaino), "Oled inherits Chaino")
+assert(scr.who() == "Chaino_Oled", "who Chaino_Oled")
+assert(scr.width() == 128 and scr.height() == 64, "128x64")
+assert(scr.getFps() == 30, "default 30 fps")
+scr.setFps(40).setBg(0).setContrast(0.8).setInvert(false).setRotation(0).setPower(true)
+assert(scr.getFps() == 40 and scr.getBg() == 0, "config applied")
+
+-- Reserved SPI0 OLED pins (GP4,5,6,7,14) must be rejected by rpp.Rp2040() on Chaino_Oled
+let mcu = rpp.Rp2040()
+for gp in {4, 5, 6, 7, 14} do
+    let ok_gp, _ = pcall(func() mcu.Pin(gp, rpp.OUT) end)
+    assert(not ok_gp, 'OLED reserved GP{gp} must be rejected')
+end
+mcu.close()
+
+-- oled.Display cannot be instantiated directly
+let ok_disp, _ = pcall(func() oled.Display() end)
+assert(not ok_disp, "Display direct init must fail")
+
+-- Shapes & pixel-style chaining
+let r = scr.Rect(40, 20, nil).setLineColor(1).setLineWidth(2).setXY(64, 32)
+assert(isObj(r, oled.Display) and isObj(r, oled.Shape) and isObj(r, oled.Rect), "Rect hierarchy")
+assert(r.getColor() == nil and r.getLineColor() == 1 and r.getLineWidth() == 2, "Rect style")
+assert(r.getWidth() == 40 and r.getHeight() == 20, "Rect size")
+let ok_rpts, _ = pcall(func() r.setPoints({{0,0},{10,0},{5,10}}) end)
+assert(not ok_rpts, "Rect must reject setPoints")
+
+let c = scr.Circle(6, 1).setXY(20, 32).setDx(60)
+assert(isObj(c, oled.Shape) and c.getRadius() == 6 and c.getWidth() == 13, "Circle props")
+
+let rr = scr.RoundRect(24, 14, 1).setCornerRadius(4).setXY(95, 16)
+assert(rr.getCornerRadius() == 4, "RoundRect corner")
+
+let poly = scr.Polygon(8, 5, 1).setSides(6).setXY(95, 48).setDrot(90)
+assert(poly.getSides() == 6, "Polygon sides")
+
+let tri = scr.Shape({{0, -8}, {8, 8}, {-8, 8}}, 1).setXY(30, 50)
+let pts = tri.getPoints()
+assert(len(pts) == 3 and pts[0][1] == -8, "Shape getPoints")
+
+let ln = scr.Line(0, 0, 20, 10, 1).setFrom(2, 2).setTo(24, 12)
+assert(isObj(ln, oled.Shape), "Line is Shape")
+
+let txt = scr.Text("HELLO OLED!", 1).setXY(64, 6).setFontSize(8).setLineSpacing(1)
+assert(isObj(txt, oled.Display) and txt.getText() == "HELLO OLED!" and txt.getFont() == "basic", "Text props")
+assert(txt.getWidth() > 0 and txt.getHeight() == 7, "Text measure")
+
+let dm = scr.DotMap({
+    {1, nil, 1},
+    {nil, 0, nil},
+    {1, nil, 1}
+}).setXY(110, 32)
+assert(dm.getWidth() == 3 and dm.getHeight() == 3, "DotMap size")
+assert(dm.getPoint(0, 0) == 1 and dm.getPoint(1, 0) == nil and dm.getPoint(1, 1) == 0, "DotMap pixels")
+dm.point(1, 0, 1)
+assert(dm.getPoint(1, 0) == 1, "DotMap point updated")
+
+-- Group: add resets local (x, y) to (0, 0), reparenting & cycle guard
+let g1 = scr.Group().setXY(50, 30)
+let g2 = scr.Group().setXY(10, 10)
+let child = scr.Rect(4, 4, 1).setXY(99, 99)
+g1.add(child)
+assert(g1.getNumChildren() == 1 and g1.getChild(0) == child, "Group child")
+assert(child.getX() == 0 and child.getY() == 0, "Group.add resets local xy to 0,0")
+g2.add(child)
+assert(g1.getNumChildren() == 0 and g2.getNumChildren() == 1, "Group reparent")
+g1.add(g2)
+let ok_cyc1, _ = pcall(func() g1.add(g1) end)
+let ok_cyc2, _ = pcall(func() g2.add(g1) end)
+assert(not ok_cyc1 and not ok_cyc2, "Group cycle must fail")
+g1.clear()
+assert(g1.getNumChildren() == 0, "Group clear")
+let ok_dead, _ = pcall(func() child.setX(1) end)
+assert(not ok_dead, "child removed by Group.clear must be invalid")
+
+-- Motion ticks automatically during sleep at 40 FPS
+let x0 = c.getX()
+ch.sleep(160)
+let x1 = c.getX()
+assert(x1 > x0 + 4, 'Circle dx motion did not advance: {x0} -> {x1}')
+
+-- Freeze pauses motion & resets baseline on unfreeze
+scr.freeze(true)
+let xf0 = c.getX()
+ch.sleep(100)
+assert(c.getX() == xf0, "freeze must hold motion")
+scr.freeze(false)
+
+-- 260-cycle slot reuse (>256) must NEVER collide stale handle with newly allocated handle
+let first_old = scr.Rect(2, 2, 1)
+first_old.remove()
+first_old.remove() -- idempotent
+for i = 1, 260 do
+    let tmp = scr.Rect(2, 2, 1)
+    tmp.remove()
+end
+let live = scr.Rect(4, 4, 1).setXY(10, 10)
+let ok_stale, _ = pcall(func() first_old.setX(99) end)
+assert(not ok_stale, "stale handle after 260 reuses must stay invalid")
+assert(live.getX() == 10, "live object unaffected by stale handle")
+
+scr.clear()
+assert(scr.getCount() == 0, "clear empties scene")
+scr.close()
+print("OLED_LOCAL_OK")
+"""
+        r = run_inline(code, board='oled', env=env)
+        check(r.returncode == 0 and 'OLED_LOCAL_OK' in r.stdout,
+              f'Local OLED test failed (rc={r.returncode}):\nSTDOUT:\n{r.stdout}\nSTDERR:\n{r.stderr}')
+        with open(trace_file, 'r', encoding='utf-8') as f:
+            tr = f.read()
+        check('INIT spi_hz=4000000 col_off=2' in tr, f'Expected 4MHz SH1106 init in trace:\n{tr[:300]}')
+        check('PAGE p=' in tr and 'lit=' in tr, f'Expected SPI page pushes in trace:\n{tr[:300]}')
+        print('  OK Local Chaino_Oled (4MHz SH1106, shapes, Group, >256 reuse, fixed-FPS motion) verified!', flush=True)
+
+
+def test_oled_remote_i2c_slave_and_cleanup():
+    print('[22/22] Testing Remote Master Hana -> Slave Chaino_Oled (0x41): multi-chunk, autonomous FPS, STOP/SESSION_END ...', flush=True)
+    bus = VirtualI2CBus()
+    slv = None
+    with tempfile.TemporaryDirectory(prefix='chaino-oled-s2-') as td:
+        oled_log = os.path.join(td, 'slave_oled.log')
+        slv_env = dict(os.environ, SOFIA_SIM_OLED_TRACE=oled_log)
+        try:
+            slv = chaino.SimTransport(board='oled', role='slave', addr=0x41, i2c_bus=bus.spec, env=slv_env)
+            check(bus.wait_slave(0x41), 'OLED slave 0x41 failed to register')
+
+            env = dict(os.environ, SOFIA_SIM_I2C_BUS=bus.spec)
+            code = """
+import chaino as ch
+import oled
+
+let scr = oled.Oled(0x41)
+assert(scr.getAddr() == 0x41 and not scr.isLocal(), "remote oled addr")
+assert(scr.who() == "Chaino_Oled", "remote oled who")
+scr.setFps(30)
+
+-- Multi-chunk Text (>40 bytes -> 2 I2C frames, atomic commit)
+let long_s = "CHAINO_REMOTE_OLED_LONG_TEXT_OVER_40_BYTES_ATOMIC_OK"
+let t = scr.Text(long_s, 1).setXY(64, 10)
+assert(t.getText() == long_s, 'multi-chunk text mismatch: {t.getText()}')
+
+-- Multi-chunk DotMap (16x8 = 32 bytes)
+let dm = scr.DotMap(16, 8).setXY(64, 52)
+dm.point(0, 0, 1).point(15, 7, 1)
+assert(dm.getPoint(0, 0) == 1 and dm.getPoint(15, 7) == 1 and dm.getPoint(1, 1) == nil, "remote DotMap")
+
+-- Autonomous fixed-FPS motion on slave while Master does ZERO I2C traffic!
+let ball = scr.Circle(5, 1).setXY(10, 32).setDx(60)
+let x0 = ball.getX()
+ch.sleep(220)
+let x1 = ball.getX()
+assert(x1 > x0 + 6, 'Remote slave autonomous FPS motion failed: {x0} -> {x1}')
+
+-- Leave objects open on exit to verify SESSION_END resets slave OLED cleanly!
+print("OLED_REMOTE_OK")
+"""
+            r = run_inline(code, board='hana', env=env)
+            check(r.returncode == 0 and 'OLED_REMOTE_OK' in r.stdout,
+                  f'Remote OLED failed (rc={r.returncode}):\nSTDOUT:\n{r.stdout}\nSTDERR:\n{r.stderr}')
+
+            # Verify SESSION_END cleared all objects on slave 0x41
+            r2 = run_inline("""
+import oled
+let scr = oled.Oled(0x41)
+assert(scr.getCount() == 0, 'expected 0 objects after SESSION_END, got {scr.getCount()}')
+scr.close()
+print("OLED_SESSION_END_OK")
+""", board='hana', env=env)
+            check(r2.returncode == 0 and 'OLED_SESSION_END_OK' in r2.stdout,
+                  f'Remote OLED SESSION_END check failed:\n{r2.stdout}\n{r2.stderr}')
+
+            with open(oled_log, 'r', encoding='utf-8') as f:
+                tr = f.read()
+            check('INIT spi_hz=4000000 col_off=2' in tr, 'Slave OLED trace missing 4MHz init')
+            page_lines = [ln for ln in tr.splitlines() if ln.startswith('PAGE ')]
+            check(len(page_lines) >= 12, f'Expected continuous slave FPS page updates, got {len(page_lines)}')
+            print(f'  OK Remote Master Hana -> Slave Chaino_Oled verified ({len(page_lines)} SPI page transfers)!', flush=True)
+        finally:
+            if slv:
+                slv.close()
+            bus.close()
+
+
 def main():
     if not os.path.isfile(SIM_PICO) or not os.path.isfile(SIM_HANA):
         print('Building PC simulators first...', flush=True)
@@ -1948,7 +2202,9 @@ def main():
     test_bug11_stop_ack_seq_and_ide_failure_guidance()
     test_bug13_expired_cache_and_safe_d2_non_chaino()
     test_bug14_remote_cleanup_failure_visibility()
-    print('\nALL 20 CHAINO TEST SUITES PASSED!', flush=True)
+    test_oled_local_shapes_motion_and_lifecycle()
+    test_oled_remote_i2c_slave_and_cleanup()
+    print('\nALL 22 CHAINO TEST SUITES PASSED!', flush=True)
 
 
 if __name__ == '__main__':

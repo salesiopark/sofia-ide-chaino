@@ -14,6 +14,7 @@
 #include "hardware/irq.h"
 #include "hardware/pio.h"
 #include "hardware/pwm.h"
+#include "hardware/spi.h"
 #include "hardware/structs/i2c.h"
 #include "hardware/sync.h"
 #include "hardware/timer.h"
@@ -22,6 +23,7 @@
 #include "pico/cyw43_arch.h"
 #endif
 
+#include "chaino_oled_engine.h"
 #include "rp_hal.h"
 #include "rp_seed.h"
 
@@ -68,6 +70,9 @@ uint64_t rp_hal_micros(void) {
 void rp_hal_sleep_ms_step(uint32_t ms) {
     uint64_t end = time_us_64() + (uint64_t)ms * 1000u;
     while (!g_rp_stop_flag && time_us_64() < end) {
+#if CH_HAS_LOCAL_OLED
+        chaino_oled_service(time_us_64());
+#endif
         tight_loop_contents();
         if (time_us_64() + 1000u < end)
             sleep_us(500);
@@ -738,6 +743,10 @@ void rp_hal_i2c_slave_deinit(void) {
     }
 }
 
+int rp_hal_i2c_slave_has_rx(void) {
+    return g_slv_rx_flag != 0;
+}
+
 int rp_hal_i2c_slave_poll_rx(uint8_t out_frame[64]) {
     if (!g_slv_rx_flag) return 0;
     uint32_t irq = save_and_disable_interrupts();
@@ -831,3 +840,109 @@ int rp_hal_flash_cfg_program_page(uint32_t flash_offset, const uint8_t *data, si
     a.len = len;
     return flash_safe_execute(flash_prog_cb, &a, 2000u) == PICO_OK ? 0 : -1;
 }
+
+/* ---------------- 1.3" SPI OLED Hardware HAL (SPI0 @ 4 MHz, SH1106/SSD1306) ---------------- */
+
+#if CH_HAS_LOCAL_OLED
+
+static void oled_spi_cmd(const uint8_t *cmds, size_t n) {
+    gpio_put(CH_OLED_SPI_DC_PIN, 0);
+    gpio_put(CH_OLED_SPI_CS_PIN, 0);
+    spi_write_blocking(spi0, cmds, n);
+    gpio_put(CH_OLED_SPI_CS_PIN, 1);
+}
+
+static void oled_spi_data(const uint8_t *data, size_t n) {
+    gpio_put(CH_OLED_SPI_DC_PIN, 1);
+    gpio_put(CH_OLED_SPI_CS_PIN, 0);
+    spi_write_blocking(spi0, data, n);
+    gpio_put(CH_OLED_SPI_CS_PIN, 1);
+}
+
+int rp_hal_oled_hw_init(void) {
+    spi_init(spi0, CH_OLED_SPI_HZ);
+    spi_set_format(spi0, 8, SPI_CPOL_0, SPI_CPHA_0, SPI_MSB_FIRST);
+    gpio_set_function(CH_OLED_SPI_SCK_PIN, GPIO_FUNC_SPI);
+    gpio_set_function(CH_OLED_SPI_MOSI_PIN, GPIO_FUNC_SPI);
+
+    gpio_init(CH_OLED_SPI_CS_PIN);
+    gpio_set_dir(CH_OLED_SPI_CS_PIN, GPIO_OUT);
+    gpio_put(CH_OLED_SPI_CS_PIN, 1);
+
+    gpio_init(CH_OLED_SPI_DC_PIN);
+    gpio_set_dir(CH_OLED_SPI_DC_PIN, GPIO_OUT);
+    gpio_put(CH_OLED_SPI_DC_PIN, 0);
+
+    gpio_init(CH_OLED_SPI_RST_PIN);
+    gpio_set_dir(CH_OLED_SPI_RST_PIN, GPIO_OUT);
+    gpio_put(CH_OLED_SPI_RST_PIN, 1);
+    sleep_ms(2);
+    gpio_put(CH_OLED_SPI_RST_PIN, 0);
+    sleep_ms(10);
+    gpio_put(CH_OLED_SPI_RST_PIN, 1);
+    sleep_ms(10);
+
+    static const uint8_t init_seq[] = {
+        0xAEu,       /* Display OFF */
+        0xD5u, 0x80u,/* Display clock divide ratio / oscillator freq */
+        0xA8u, 0x3Fu,/* Multiplex ratio = 64 */
+        0xD3u, 0x00u,/* Display offset = 0 */
+        0x40u,       /* Display start line = 0 */
+        0xADu, 0x8Bu,/* DC-DC ON (SH1106; benign on SSD1306) */
+        0x8Du, 0x14u,/* Charge pump ON (SSD1306; benign on SH1106) */
+        0xA1u,       /* Segment remap (normal 0 deg) */
+        0xC8u,       /* COM scan direction remapped (normal 0 deg) */
+        0xDAu, 0x12u,/* COM pins hardware config */
+        0x81u, 0xCFu,/* Contrast */
+        0xD9u, 0x22u,/* Pre-charge period */
+        0xDBu, 0x35u,/* VCOMH deselect level */
+        0xA4u,       /* Display follows RAM */
+        0xA6u,       /* Normal display (not inverted) */
+        0xAFu        /* Display ON */
+    };
+    oled_spi_cmd(init_seq, sizeof(init_seq));
+    return 0;
+}
+
+void rp_hal_oled_hw_set_power(int on) {
+    uint8_t c = on ? 0xAFu : 0xAEu;
+    oled_spi_cmd(&c, 1);
+}
+
+void rp_hal_oled_hw_set_contrast(uint8_t contrast) {
+    uint8_t c[2] = { 0x81u, contrast };
+    oled_spi_cmd(c, 2);
+}
+
+void rp_hal_oled_hw_set_invert(int inv) {
+    uint8_t c = inv ? 0xA7u : 0xA6u;
+    oled_spi_cmd(&c, 1);
+}
+
+void rp_hal_oled_hw_set_rotation(int rot180) {
+    uint8_t c[2] = { rot180 ? 0xA0u : 0xA1u, rot180 ? 0xC0u : 0xC8u };
+    oled_spi_cmd(c, 2);
+}
+
+void rp_hal_oled_hw_send_page(uint8_t page, const uint8_t data[128]) {
+    if (page >= CH_OLED_PAGES) return;
+    uint8_t col = (uint8_t)CH_OLED_COL_OFFSET;
+    uint8_t hdr[3] = {
+        (uint8_t)(0xB0u | (page & 0x07u)),
+        (uint8_t)(col & 0x0Fu),
+        (uint8_t)(0x10u | ((col >> 4) & 0x0Fu))
+    };
+    oled_spi_cmd(hdr, 3);
+    oled_spi_data(data, CH_OLED_WIDTH);
+}
+
+#else
+
+int  rp_hal_oled_hw_init(void) { return -1; }
+void rp_hal_oled_hw_set_power(int on) { (void)on; }
+void rp_hal_oled_hw_set_contrast(uint8_t contrast) { (void)contrast; }
+void rp_hal_oled_hw_set_invert(int inv) { (void)inv; }
+void rp_hal_oled_hw_set_rotation(int rot180) { (void)rot180; }
+void rp_hal_oled_hw_send_page(uint8_t page, const uint8_t data[128]) { (void)page; (void)data; }
+
+#endif

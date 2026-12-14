@@ -22,6 +22,7 @@ extern void rp_hal_cyw43_mark_ready(int ok);
 
 #include "sofia.h"
 #include "chaino_dev.h"
+#include "chaino_oled_engine.h"
 #include "chaino_proto.h"
 #include "rp_alloc.h"
 #include "rp_crc.h"
@@ -30,9 +31,8 @@ extern void rp_hal_cyw43_mark_ready(int ok);
 #include "rp_host.h"
 #include "rp_proto.h"
 
-#define RP_FW_VERSION       "0.3.1"
+#define RP_FW_VERSION       "0.4.0"
 #define RP_MAX_LOADABLE_SFC (80u * 1024u)
-#define RP_HOSTLIST_CAP     4096u
 #define RP_WDT_TIMEOUT_MS   4000u
 #define RP_STOP_WDT_MS      1500u
 
@@ -570,7 +570,12 @@ static void handle_command(const rp_Frame *cmd) {
     switch (cmd->type) {
     case RP_PKT_STOP:
         vm_clear_stop_idle_locked();
-        if (g_board_role != CH_ROLE_SLAVE) g_board_state = RP_STATE_IDLE;
+        if (g_board_role == CH_ROLE_SLAVE) {
+            chaino_slave_reset_session();
+            chaino_oled_flush(rp_hal_micros());
+        } else {
+            g_board_state = RP_STATE_IDLE;
+        }
         core0_send_ack(RP_PKT_STOP, cmd->seq, 0);
         break;
 
@@ -797,13 +802,15 @@ int main(void) {
 
     if (g_board_role == CH_ROLE_SLAVE) {
         g_board_state = RP_STATE_SLAVE;
+        chaino_oled_boot_init(g_chain_addr, 1);
         chaino_slave_init(g_chain_addr, RP_FW_VERSION);
         update_idle_status_rgb();
         core0_send_status(RP_STATE_SLAVE, -1, "slave mode");
 
-        /* Slave Core 0 service loop: I2C1 RPC + USB config/BOOTSEL */
+        /* Slave Core 0 service loop: I2C1 RPC + fixed-FPS OLED service + USB config/BOOTSEL */
         while (1) {
             chaino_slave_poll();
+            chaino_oled_service(rp_hal_micros());
             rp_Frame cmd;
             if (rp_cmdq_pop(&g_cmd_queue, &cmd)) {
                 handle_command(&cmd);
@@ -814,6 +821,7 @@ int main(void) {
     }
 
     /* Master mode */
+    chaino_oled_boot_init(g_chain_addr, 0);
     chaino_master_init(CH_I2C_DEFAULT_HZ);
     /* D2: best-effort reset of any remote slave outputs left active across master hardfault/reboot */
     chaino_master_cleanup_all_slaves();

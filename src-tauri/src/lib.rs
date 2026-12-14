@@ -475,20 +475,23 @@ async fn chaino_flash_uf2(
     tauri::async_runtime::spawn_blocking(move || {
         let target_uf2 = if let Some(custom) = uf2_path.filter(|s| !s.trim().is_empty()) {
             PathBuf::from(custom)
-        } else if board.as_deref() == Some("pico") {
-            paths.uf2_pico.clone()
         } else {
-            paths.uf2_hana.clone()
+            match board.as_deref() {
+                Some("pico") => paths.uf2_pico.clone(),
+                Some("oled") => paths.uf2_oled.clone(),
+                Some("hana") | None => paths.uf2_hana.clone(),
+                Some(other) => return Err(format!("지원하지 않는 보드 프로필입니다: {}", other)),
+            }
         };
-        flash_uf2(
+        Ok(flash_uf2(
             &target_uf2,
             port.as_deref(),
             &paths.uf2_hana,
             &paths.uf2_pico,
-        )
+        ))
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -729,19 +732,25 @@ fn chaino_run_file(
 
         let sf = PathBuf::from(&file_clone);
         let result: Result<i32, String> = if sim {
-            let exe = if board.as_deref() == Some("pico") {
-                &paths.sim_pico
-            } else {
-                &paths.sim_hana
+            let exe_res: Result<&PathBuf, String> = match board.as_deref() {
+                Some("pico") => Ok(&paths.sim_pico),
+                Some("oled") => Ok(&paths.sim_oled),
+                Some("hana") | None => Ok(&paths.sim_hana),
+                Some(other) => Err(format!("지원하지 않는 시뮬레이터 보드 프로필입니다: {}", other)),
             };
-            emit_out(
-                &app_clone,
-                format!("[chaino-sim] 시뮬레이터 시작 ({})...\n", exe.file_name().unwrap_or_default().to_string_lossy()),
-                "info",
-            );
-            match SimTransport::spawn(exe, None, "master") {
-                Ok(tx) => run_with_transport(&app_clone, tx, None, &sf, &paths, &stop_flag),
+            match exe_res {
                 Err(e) => Err(e),
+                Ok(exe) => {
+                    emit_out(
+                        &app_clone,
+                        format!("[chaino-sim] 시뮬레이터 시작 ({})...\n", exe.file_name().unwrap_or_default().to_string_lossy()),
+                        "info",
+                    );
+                    match SimTransport::spawn(exe, None, "master") {
+                        Ok(tx) => run_with_transport(&app_clone, tx, None, &sf, &paths, &stop_flag),
+                        Err(e) => Err(e),
+                    }
+                }
             }
         } else {
             #[cfg(windows)]

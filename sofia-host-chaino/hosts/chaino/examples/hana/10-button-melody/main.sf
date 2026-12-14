@@ -1,10 +1,11 @@
 -- Hana 예제 10: GP14 버튼 상태 확인 + GP28 부저 화음 + GP16 NeoPixel 연동
 import chaino as ch
+import hana
 
-let hana = ch.Hana()
-let btn = hana.Pin(14, ch.IN_PULL_UP)
-let bz = hana.Tone(28)
-let neo = hana.Neopixel(16, 1)
+let board = hana.Hana()
+let btn = board.Pin(14, hana.IN_PULL_UP)
+let bz = board.Tone(28)
+let neo = board.Neopixel(16, 1)
 neo.setBrightness(0.25)
 
 let notes = {'도', '미', '솔', '도5'}

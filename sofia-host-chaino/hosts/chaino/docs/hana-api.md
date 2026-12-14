@@ -1,6 +1,6 @@
-# Hana API 메뉴얼 (`ch.Hana` 클래스 & 장치 API)
+# Hana API 메뉴얼 (`hana` 모듈 & `hana.Hana` 클래스)
 
-`ch.Hana`는 `ch.Chaino`를 상속하는 **Chaino RP2040 기본 I/O 팩토리 클래스**입니다.  
+`import hana` 로 불러오는 **`hana.Hana`**는 `rpp.Rp2040`(및 `chaino.Chaino`)을 상속하는 **Chaino Hana 보드 I/O 팩토리 클래스**입니다.  
 `Pin`, `Adc`, `Pwm`, `Neopixel`, `Tone` 장치를 로컬 마스터 보드와 원격 I²C 슬레이브 보드 모두에서 동일한 코드로 제어할 수 있습니다.
 
 ---
@@ -14,37 +14,40 @@
 
 ---
 
-## 2. `ch.Hana` 생성 및 팩토리 메서드
+## 2. `hana.Hana` 생성 및 팩토리 메서드
 
-`ch.Hana`는 `ch.Chaino`의 모든 메서드(`who`, `getVersion`, `getAddr`, `isLocal`, `ping`, `tempC`, `setAddr`, `close`)를 그대로 상속합니다.
+`hana.Hana`는 `rpp.Rp2040`과 `chaino.Chaino`의 모든 메서드(`who`, `getVersion`, `getAddr`, `isLocal`, `ping`, `tempC`, `setAddr`, `close`)를 그대로 상속합니다.
 
 ```sofia
 import chaino as ch
+import hana
 
-let hana   = ch.Hana()        -- 로컬 마스터 Hana 보드
-let remote = ch.Hana(0x41)    -- I²C 주소 0x41의 원격 슬레이브 Hana 보드
+let board  = hana.Hana()        -- 로컬 마스터 Hana 보드
+let remote = hana.Hana(0x41)    -- I²C 주소 0x41의 원격 슬레이브 Hana 보드
 ```
 
 | 팩토리 메서드 | 반환 객체 | 설명 |
 |---|---|---|
-| `hana.Pin(pin [, mode [, initialOut]])` | `Pin` | GPIO 디지털 입출력 핀 생성 (`mode` 기본값: `ch.IN`). |
-| `hana.Adc(pin)` | `Adc` | 아날로그 입력(ADC) 객체 생성 (`GP26..29`). |
-| `hana.Pwm(pin [, freq])` | `Pwm` | PWM 출력 객체 생성 (`freq` 기본값: `1000` Hz). |
-| `hana.Neopixel(pin, count [, order])` | `Neopixel` | WS2812/NeoPixel 스트립 생성 (`order` 기본값: `ch.GRB`). |
-| `hana.Tone(pin)` | `Tone` | 피에조 부저/음정 재생기 생성 (해당 PWM 슬라이스 독점). |
+| `board.Pin(pin [, mode [, initialOut]])` | `rpp.Pin` | GPIO 디지털 입출력 핀 생성 (`mode` 기본값: `hana.IN`). |
+| `board.Adc(pin)` | `rpp.Adc` | 아날로그 입력(ADC) 객체 생성 (`GP26..29`). |
+| `board.Pwm(pin [, freq])` | `rpp.Pwm` | PWM 출력 객체 생성 (`freq` 기본값: `1000` Hz). |
+| `board.Neopixel(pin, count [, order])` | `rpp.Neopixel` | WS2812/NeoPixel 스트립 생성 (`order` 기본값: `hana.GRB`). |
+| `board.Tone(pin)` | `rpp.Tone` | 피에조 부저/음정 재생기 생성 (해당 PWM 슬라이스 독점). |
+
+> 상수 `OUT`, `IN`, `IN_PULL_UP`, `IN_PULL_DOWN`, `GRB`, `RGB`, `GRBW`, `RGBW`는 `hana.*`와 `rpp.*` 양쪽에서 동일하게 사용할 수 있습니다.
 
 ---
 
 ## 3. `Pin` (디지털 입출력)
 
-`let led = hana.Pin(15, ch.OUT)` · `let btn = hana.Pin(14, ch.IN_PULL_UP)`
+`let led = board.Pin(15, hana.OUT)` · `let btn = board.Pin(14, hana.IN_PULL_UP)`
 
 | 메서드 | 매개변수 | 반환 | 설명 |
 |---|---|---|---|
 | `read()` | 없음 | 불리언 | 핀의 현재 디지털 상태 (`true`=HIGH, `false`=LOW). |
 | `write(value)` | `value`: 불리언 | 없음 | 출력 핀 상태 설정 (`true`=HIGH, `false`=LOW). |
 | `toggle()` | 없음 | 없음 | 출력 핀 상태를 반전합니다. |
-| `setMode(mode [, initOut])` | `mode`: `ch.OUT`/`IN`/`IN_PULL_UP`/`IN_PULL_DOWN` | 없음 | 실행 중 핀 모드를 변경합니다 (`initOut`은 `ch.OUT`일 때만 지정). |
+| `setMode(mode [, initOut])` | `mode`: `hana.OUT`/`IN`/`IN_PULL_UP`/`IN_PULL_DOWN` | 없음 | 실행 중 핀 모드를 변경합니다 (`initOut`은 `hana.OUT`일 때만 지정). |
 | `getMode()` | 없음 | 숫자 | 현재 핀 모드 상수 반환. |
 | `onChange([fn])` | `fn(level)`: 함수 (생략 시 해제) | 없음 | 핀 상태가 바뀔 때 호출할 콜백을 등록합니다. **로컬 보드(`addr == 0`) 전용**. |
 | `close()` | 없음 | 없음 | 핀 자원 해제. |
@@ -80,9 +83,9 @@ let remote = ch.Hana(0x41)    -- I²C 주소 0x41의 원격 슬레이브 Hana �
 
 ## 6. `Neopixel` (WS2812 RGB/RGBW LED)
 
-`let neo = hana.Neopixel(16, 1)` (GP16은 `Chaino_Hana` 내장 NeoPixel)
+`let neo = board.Neopixel(16, 1)` (GP16은 `Chaino_Hana` 내장 NeoPixel)
 
-- **명시적 `show()` 방식**, 기본 밝기 **`1.0`**, 기본 색순서 **`ch.GRB`**.
+- **명시적 `show()` 방식**, 기본 밝기 **`1.0`**, 기본 색순서 **`hana.GRB`**.
 - 생성 시 즉시 소등(0,0,0) 프레임을 1회 전송하며, `close()` 및 프로그램 종료 시 자동 소등됩니다.
 - 로컬 보드 `1..256` LED, 원격 I²C 슬레이브 `1..8` LED 지원.
 
@@ -117,11 +120,12 @@ let remote = ch.Hana(0x41)    -- I²C 주소 0x41의 원격 슬레이브 Hana �
 
 ```sofia
 import chaino as ch
+import hana
 
-let hana = ch.Hana()
-let led  = hana.Pin(15, ch.OUT)
-let neo  = hana.Neopixel(16, 1)
-let bz   = hana.Tone(28)
+let board = hana.Hana()
+let led   = board.Pin(15, hana.OUT)
+let neo   = board.Neopixel(16, 1)
+let bz    = board.Tone(28)
 
 neo.setBrightness(0.25)
 led.write(true)

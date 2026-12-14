@@ -1,0 +1,24 @@
+-- Oled 예제 01: 기본 도형(Rect, Circle, RoundRect, Polygon, Line)과 Text
+import chaino as ch
+import oled
+
+-- 로컬 Chaino_Oled 보드는 oled.Oled(), 원격 슬레이브는 oled.Oled(0x41)
+let scr = oled.Oled()
+scr.setFps(30)
+
+-- 화면 외곽 테두리 (채움 없음, 테두리만 1px)
+scr.Rect(128, 64, nil).setLineColor(1).setXY(64, 32)
+
+-- 제목 텍스트
+scr.Text('CHAINO OLED', 1).setXY(64, 10)
+scr.Line(10, 18, 118, 18, 1)
+
+-- 도형 4종 (pixel 호스트와 동일한 체이닝 문법)
+scr.Rect(20, 16, 1).setXY(24, 38)
+scr.Circle(8, nil).setLineColor(1).setLineWidth(2).setXY(54, 38)
+scr.RoundRect(22, 16, 1).setCornerRadius(4).setXY(84, 38)
+scr.Polygon(8, 5, 1).setXY(110, 38).setDrot(60)
+
+ch.sleep(300)
+scr.close()
+print("oled hello shapes done")

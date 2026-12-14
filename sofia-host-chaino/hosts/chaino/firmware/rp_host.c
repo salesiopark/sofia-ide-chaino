@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "chaino_dev.h"
+#include "chaino_oled_engine.h"
 #include "chaino_proto.h"
 #include "rp_crc.h"
 #include "rp_flash.h"
@@ -32,10 +33,24 @@ enum {
     RP_OBJ_CLOSED = 2
 };
 
+enum {
+    CH_BOARD_KIND_CHAINO = 0,
+    CH_BOARD_KIND_RP2040 = 1,
+    CH_BOARD_KIND_HANA   = 2,
+    CH_BOARD_KIND_RP2350 = 3,
+    CH_BOARD_KIND_OLED   = 4
+};
+
+#define CH_CAP_GPIO  0x01u
+#define CH_CAP_OLED  0x02u
+
 typedef struct ch_BoardData {
     uint32_t magic;
     uint8_t  state;
-    uint8_t  addr; /* 0 = local board, 0x08..0x77 = remote I2C slave */
+    uint8_t  addr;       /* 0 = local board, 0x08..0x77 = remote I2C slave */
+    uint8_t  board_kind; /* CH_BOARD_KIND_* */
+    uint8_t  caps;       /* CH_CAP_* capability bitmask */
+    uint8_t  oled_slot;  /* 0..CH_MAX_OLED_BOARDS-1 for oled.Oled, 0xFF otherwise */
 } ch_BoardData;
 
 typedef struct ch_PinData {
@@ -151,16 +166,19 @@ static ch_BoardData *extract_board_arg(sf_Call *c, int arg_idx, const char *cls_
     sf_Value v = sf_arg(c, arg_idx);
     void *raw = sf_objdata(v);
     if (!raw) {
-        sf_argerror(c, arg_idx, "must be a Chaino/Hana board instance (use hana.%s(...))", cls_name);
+        sf_argerror(c, arg_idx, "must be an Rp2040/Hana/Rp2350 board instance (use board.%s(...))", cls_name);
     }
     uint32_t magic = 0;
     memcpy(&magic, raw, sizeof(magic));
     if (magic != CH_MAGIC_BOARD) {
-        sf_argerror(c, arg_idx, "must be a Chaino/Hana board instance (use hana.%s(...))", cls_name);
+        sf_argerror(c, arg_idx, "must be an Rp2040/Hana/Rp2350 board instance (use board.%s(...))", cls_name);
     }
     ch_BoardData *b = (ch_BoardData *)raw;
     if (b->state != RP_OBJ_ACTIVE) {
         sf_error(c, "Chaino board is closed");
+    }
+    if ((b->caps & CH_CAP_GPIO) == 0u) {
+        sf_argerror(c, arg_idx, "board does not support GPIO/%s (use rpp.Rp2040, hana.Hana, or rpp.Rp2350)", cls_name);
     }
     return b;
 }
@@ -184,14 +202,14 @@ static int check_i2c_addr(sf_Call *c, int arg_idx, int64_t addr, int allow_zero)
 
 static uint8_t check_pin_mode(sf_Call *c, int arg_idx, int64_t m) {
     if (m != RP_PIN_OUT && m != RP_PIN_IN && m != RP_PIN_IN_PULL_UP && m != RP_PIN_IN_PULL_DOWN) {
-        sf_argerror(c, arg_idx, "must be chaino.OUT, IN, IN_PULL_UP, or IN_PULL_DOWN");
+        sf_argerror(c, arg_idx, "must be rpp.OUT, IN, IN_PULL_UP, or IN_PULL_DOWN");
     }
     return (uint8_t)m;
 }
 
 static uint8_t check_neo_order(sf_Call *c, int arg_idx, int64_t ord) {
     if (ord != RP_NEO_GRB && ord != RP_NEO_RGB && ord != RP_NEO_GRBW && ord != RP_NEO_RGBW) {
-        sf_argerror(c, arg_idx, "must be chaino.GRB, RGB, GRBW, or RGBW");
+        sf_argerror(c, arg_idx, "must be rpp.GRB, RGB, GRBW, or RGBW");
     }
     return (uint8_t)ord;
 }
@@ -303,6 +321,7 @@ static void rp_fn_sleep(sf_Call *c) {
     uint64_t dur = (uint64_t)ms;
     while (1) {
         dispatch_pin_events(c);
+        chaino_oled_service(rp_hal_micros());
         if (rp_hal_stop_requested()) {
             sf_request_stop(sf_state(c));
             return;
@@ -319,6 +338,7 @@ static void rp_fn_poll(sf_Call *c) {
         sf_error(c, "chaino.poll cannot be called inside a Pin.onChange callback");
     }
     dispatch_pin_events(c);
+    chaino_oled_service(rp_hal_micros());
     if (rp_hal_stop_requested()) {
         sf_request_stop(sf_state(c));
     }
@@ -433,7 +453,7 @@ static void rp_fn_scan(sf_Call *c) {
 
 /* ---------------- Chaino Base Class & Hana Subclass ---------------- */
 
-static void board_init_impl(sf_Call *c) {
+static void board_init_impl(sf_Call *c, uint8_t kind, uint8_t caps) {
     ch_BoardData *b = (ch_BoardData *)sf_data(c);
     if (!b) sf_error(c, "internal error: missing Chaino board data");
     if (b->state != RP_OBJ_UNINIT) {
@@ -443,6 +463,14 @@ static void board_init_impl(sf_Call *c) {
     uint8_t addr = 0;
     if (sf_nargs(c) >= 1 && !sf_isnil(c, 0)) {
         addr = (uint8_t)check_i2c_addr(c, 0, sf_int(c, 0), 1);
+    }
+
+    if (kind == CH_BOARD_KIND_RP2350) {
+#if !defined(CH_MCU_RP2350)
+        if (addr == 0) {
+            sf_error(c, "RP2350 local hardware is not supported on this RP2040 firmware (use rpp.Rp2040() or hana.Hana())");
+        }
+#endif
     }
 
     if (addr != 0) {
@@ -478,15 +506,26 @@ static void board_init_impl(sf_Call *c) {
 
     b->magic = CH_MAGIC_BOARD;
     b->addr = addr;
+    b->board_kind = kind;
+    b->caps = caps;
+    b->oled_slot = 0xFFu;
     b->state = RP_OBJ_ACTIVE;
 }
 
 static void ch_board_init(sf_Call *c) {
-    board_init_impl(c);
+    board_init_impl(c, CH_BOARD_KIND_CHAINO, 0u);
+}
+
+static void ch_rp2040_init(sf_Call *c) {
+    board_init_impl(c, CH_BOARD_KIND_RP2040, CH_CAP_GPIO);
+}
+
+static void ch_rp2350_init(sf_Call *c) {
+    board_init_impl(c, CH_BOARD_KIND_RP2350, CH_CAP_GPIO);
 }
 
 static void ch_hana_init(sf_Call *c) {
-    board_init_impl(c);
+    board_init_impl(c, CH_BOARD_KIND_HANA, CH_CAP_GPIO);
 }
 
 static void ch_board_getaddr(sf_Call *c) {
@@ -575,12 +614,12 @@ static void ch_board_free(sf_State *S, void *data) {
     if (b && b->magic == CH_MAGIC_BOARD) b->state = RP_OBJ_CLOSED;
 }
 
-/* Hana device factory methods */
-static void ch_hana_pin(sf_Call *c)      { hana_factory_call(c, "chaino.Pin"); }
-static void ch_hana_adc(sf_Call *c)      { hana_factory_call(c, "chaino.Adc"); }
-static void ch_hana_pwm(sf_Call *c)      { hana_factory_call(c, "chaino.Pwm"); }
-static void ch_hana_neopixel(sf_Call *c) { hana_factory_call(c, "chaino.Neopixel"); }
-static void ch_hana_tone(sf_Call *c)     { hana_factory_call(c, "chaino.Tone"); }
+/* RPP / Hana device factory methods */
+static void ch_rpp_pin(sf_Call *c)      { hana_factory_call(c, "rpp.Pin"); }
+static void ch_rpp_adc(sf_Call *c)      { hana_factory_call(c, "rpp.Adc"); }
+static void ch_rpp_pwm(sf_Call *c)      { hana_factory_call(c, "rpp.Pwm"); }
+static void ch_rpp_neopixel(sf_Call *c) { hana_factory_call(c, "rpp.Neopixel"); }
+static void ch_rpp_tone(sf_Call *c)     { hana_factory_call(c, "rpp.Tone"); }
 
 /* Remote close helper (BUG-06): returns 1 if safe to mark closed, 0 if stopped, or raises sf_error */
 static int remote_close_or_error(sf_Call *c, const char *cls_name,
@@ -648,7 +687,7 @@ static void rp_pin_init(sf_Call *c) {
     }
     if (sf_nargs(c) >= 4 && !sf_isnil(c, 3)) {
         if (mode != RP_PIN_OUT) {
-            sf_argerror(c, 3, "initial value is only valid when mode is chaino.OUT");
+            sf_argerror(c, 3, "initial value is only valid when mode is rpp.OUT");
         }
         init_out = sf_bool(c, 3) ? 1 : 0;
     }
@@ -727,7 +766,7 @@ static void rp_pin_setmode(sf_Call *c) {
     int init_out = 0;
     if (sf_nargs(c) >= 2 && !sf_isnil(c, 1)) {
         if (mode != RP_PIN_OUT) {
-            sf_argerror(c, 1, "initial value is only valid when mode is chaino.OUT");
+            sf_argerror(c, 1, "initial value is only valid when mode is rpp.OUT");
         }
         has_init = 1;
         init_out = sf_bool(c, 1) ? 1 : 0;
@@ -1424,6 +1463,9 @@ static void ch_tone_free(sf_State *S, void *data) {
     t->state = RP_OBJ_CLOSED;
 }
 
+/* ---------------- OLED Module Implementation ---------------- */
+#include "rp_host_oled.inc"
+
 /* ---------------- Host Lifecycle & Hostlist Cache ---------------- */
 
 int rp_host_reset_ex(char *warn_buf, size_t warn_cap) {
@@ -1431,6 +1473,7 @@ int rp_host_reset_ex(char *warn_buf, size_t warn_cap) {
 
     /* 1. Reset local RP2040 hardware resources FIRST (N3: immediate local safety) */
     chaino_dev_reset();
+    oled_host_reset();
     memset(g_local_pin_cb, 0, sizeof(g_local_pin_cb));
     g_in_callback = 0;
 
@@ -1484,7 +1527,8 @@ int rp_host_register(sf_State *S) {
                                   sizeof(ch_AdcData),
                                   sizeof(ch_PwmData),
                                   sizeof(ch_NeoData),
-                                  sizeof(ch_ToneData));
+                                  sizeof(ch_ToneData),
+                                  sizeof(ch_OledObjData));
 }
 
 uint32_t rp_host_compute_hash_from_list(const char *hostlist, size_t len) {
@@ -1515,15 +1559,17 @@ int rp_host_build_hostlist_cache(sf_Alloc alloc, void *ud,
                                  size_t *out_len, uint32_t *out_hash) {
     sf_State *S = sf_newstate(alloc, ud);
     if (!S) return -1;
-    if (rp_host_register(S) != SF_OK) {
+    int rrc = rp_host_register(S);
+    if (rrc != SF_OK) {
         sf_close(S);
-        return -1;
+        return -(10 + rrc);
     }
     HostBuf hb = { out_buf, buf_cap, 0, 0 };
     if (buf_cap > 0) out_buf[0] = '\0';
     int rc = sf_hostlist(S, host_write_cb, &hb);
     sf_close(S);
-    if (rc != SF_OK || hb.overflow) return -1;
+    if (rc != SF_OK) return -(100 + rc);
+    if (hb.overflow) return -200;
     if (out_len) *out_len = hb.len;
     if (out_hash) *out_hash = rp_host_compute_hash_from_list(out_buf, hb.len);
     return 0;

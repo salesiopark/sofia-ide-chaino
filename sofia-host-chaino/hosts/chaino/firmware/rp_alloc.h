@@ -7,7 +7,12 @@
 #include <stdint.h>
 
 #ifndef RP_VM_POOL_BYTES
+#if defined(__UINTPTR_MAX__) && (__UINTPTR_MAX__ > 0xFFFFFFFFu)
+/* 64-bit PC simulator: scale byte cap (~1.8x) to match 32-bit RP2040 object capacity */
+#define RP_VM_POOL_BYTES (320u * 1024u)
+#else
 #define RP_VM_POOL_BYTES (176u * 1024u)
+#endif
 #endif
 
 typedef struct rp_Pool {

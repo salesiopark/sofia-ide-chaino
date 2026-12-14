@@ -26,8 +26,23 @@
 #if defined(CH_BOARD_HANA)
 #define CH_BOARD_NAME        "hana"
 #define CH_WHO_NAME          "Chaino_Hana"
+#define CH_HAS_LOCAL_OLED    0
 #ifndef RP_USER_GPIO_MASK
 #define RP_USER_GPIO_MASK    0x3C01C0F3u /* GP0,1,4,5,6,7,14,15,16,26,27,28,29 */
+#endif
+#define RP_ADC_MIN_PIN       26u
+#define RP_ADC_MAX_PIN       29u
+#define CH_HAS_MS_SWITCH     1
+#define CH_PIN_MS_SWITCH     8u
+#define CH_HAS_STATUS_NEO    1
+#define CH_PIN_STATUS_NEO    16u
+#elif defined(CH_BOARD_OLED)
+#define CH_BOARD_NAME        "oled"
+#define CH_WHO_NAME          "Chaino_Oled"
+#define CH_HAS_LOCAL_OLED    1
+#ifndef RP_USER_GPIO_MASK
+/* Reserve GP2/3 (I2C1), GP4/5/6/7/14 (SPI0 OLED), GP8 (M/S switch) */
+#define RP_USER_GPIO_MASK    0x3C018003u /* GP0,1,15,16,26,27,28,29 */
 #endif
 #define RP_ADC_MIN_PIN       26u
 #define RP_ADC_MAX_PIN       29u
@@ -38,6 +53,7 @@
 #else
 #define CH_BOARD_NAME        "pico"
 #define CH_WHO_NAME          "Chaino_Pico"
+#define CH_HAS_LOCAL_OLED    0
 #ifndef RP_USER_GPIO_MASK
 #define RP_USER_GPIO_MASK    0x1C7FFFF3u /* GP0,1,4..22,26..28 (GP2/3 reserved for Chaino I2C1) */
 #endif
@@ -47,6 +63,23 @@
 #define CH_PIN_MS_SWITCH     8u
 #define CH_HAS_STATUS_NEO    0
 #define CH_PIN_STATUS_NEO    16u
+#endif
+
+/* 1.3" SPI OLED hardware constants (SPI0 @ 4 MHz SH1106 spec max, GP4/5/6/7/14) */
+#define CH_OLED_WIDTH        128u
+#define CH_OLED_HEIGHT       64u
+#define CH_OLED_PAGES        8u
+#define CH_OLED_FB_BYTES     1024u
+#define CH_OLED_SPI_SCK_PIN  6u
+#define CH_OLED_SPI_MOSI_PIN 7u
+#define CH_OLED_SPI_CS_PIN   5u
+#define CH_OLED_SPI_DC_PIN   4u
+#define CH_OLED_SPI_RST_PIN  14u
+#define CH_OLED_SPI_HZ       4000000u
+#ifdef CH_OLED_SSD1306
+#define CH_OLED_COL_OFFSET   0u
+#else
+#define CH_OLED_COL_OFFSET   2u /* SH1106 132-col RAM -> 128-col panel center offset */
 #endif
 
 /* Chaino I2C1 bus pins & defaults */
@@ -167,8 +200,17 @@ int rp_hal_i2c_master_recover(void); /* 9-clock open-drain SCL recovery + STOP +
 /* I2C1 slave mailbox (ISR copies RX frame and feeds TX snapshot; Core 0 runs handler) */
 int rp_hal_i2c_slave_init(uint8_t addr, uint32_t baud_hz);
 void rp_hal_i2c_slave_deinit(void);
+int rp_hal_i2c_slave_has_rx(void); /* non-consuming check so OLED SPI yields to I2C */
 int rp_hal_i2c_slave_poll_rx(uint8_t out_frame[64]); /* returns 1 if a complete 64B request arrived */
 void rp_hal_i2c_slave_set_tx(const uint8_t frame[64]); /* atomically updates TX response snapshot */
+
+/* Local 1.3" SPI OLED hardware HAL (implemented in rp_hal_pico.c / sim_rp2040.c) */
+int  rp_hal_oled_hw_init(void);
+void rp_hal_oled_hw_set_power(int on);
+void rp_hal_oled_hw_set_contrast(uint8_t contrast);
+void rp_hal_oled_hw_set_invert(int inv);
+void rp_hal_oled_hw_set_rotation(int rot180);
+void rp_hal_oled_hw_send_page(uint8_t page, const uint8_t data[128]);
 
 /* Flash HAL (offset relative to external Flash start, 0 .. RP_FLASH_TOTAL_BYTES) */
 const uint8_t *rp_hal_flash_xip_ptr(uint32_t flash_offset);

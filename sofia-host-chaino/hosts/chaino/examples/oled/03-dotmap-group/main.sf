@@ -1,0 +1,28 @@
+-- Oled 예제 03: DotMap 스프라이트 + Group 묶음 이동 + blink 깜빡임
+import chaino as ch
+import oled
+
+let scr = oled.Oled()
+scr.setFps(30)
+
+let ship = scr.DotMap({
+    {nil, nil, 1, 1, nil, nil},
+    {nil, 1,   1, 1, 1,   nil},
+    {1,   1,   0, 0, 1,   1  },
+    {1,   1,   1, 1, 1,   1  },
+    {nil, 1, nil, nil, 1, nil},
+}).setScale(2)
+
+let flame = scr.Circle(2, 1).blink(0.2, math.HUGE)
+
+-- Group에 넣으면 자식 위치는 그룹 기준 (0, 0)으로 초기화됩니다
+let unit = scr.Group().setXY(24, 32).setDx(36)
+unit.add(ship, flame)
+flame.setXY(0, 10)
+
+let label = scr.Text('GROUP + DOTMAP', 1).setXY(64, 8)
+ch.sleep(300)
+label.setText('DONE')
+scr.flush()
+scr.close()
+print("oled dotmap group done")

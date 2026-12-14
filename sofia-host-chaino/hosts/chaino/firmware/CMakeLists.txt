@@ -8,6 +8,8 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
 option(CH_BOARD_HANA "Build Chaino_Hana v1 board profile (RP2040-Zero, GP8 M/S, GP16 NeoPixel, GP29 ADC3)" OFF)
+option(CH_BOARD_OLED "Build Chaino_Oled v1 board profile (RP2040-Zero + 1.3in SPI0 SH1106 OLED)" OFF)
+option(CH_OLED_SSD1306 "Use SSD1306 column offset 0 instead of SH1106 offset 2" OFF)
 
 pico_sdk_init()
 
@@ -22,6 +24,7 @@ add_executable(sofia_chaino
     rp_flash.c
     rp_proto.c
     chaino_dev.c
+    chaino_oled_engine.c
     chaino_proto.c
     rp_host.c
     rp_hal_pico.c
@@ -54,6 +57,11 @@ target_compile_definitions(sofia_chaino PRIVATE
 
 if(CH_BOARD_HANA)
     target_compile_definitions(sofia_chaino PRIVATE CH_BOARD_HANA=1)
+elseif(CH_BOARD_OLED)
+    target_compile_definitions(sofia_chaino PRIVATE CH_BOARD_OLED=1)
+endif()
+if(CH_OLED_SSD1306)
+    target_compile_definitions(sofia_chaino PRIVATE CH_OLED_SSD1306=1)
 endif()
 
 pico_set_linker_script(sofia_chaino ${CMAKE_CURRENT_LIST_DIR}/memmap_rp2040.ld)
@@ -86,6 +94,7 @@ target_link_libraries(sofia_chaino PRIVATE
     hardware_irq
     hardware_pio
     hardware_pwm
+    hardware_spi
     hardware_sync
     hardware_timer
     hardware_watchdog

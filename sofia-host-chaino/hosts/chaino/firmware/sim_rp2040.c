@@ -22,6 +22,7 @@
 #include <unistd.h>
 #endif
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,7 @@
 
 #include "sofia.h"
 #include "chaino_dev.h"
+#include "chaino_oled_engine.h"
 #include "chaino_proto.h"
 #include "rp_alloc.h"
 #include "rp_crc.h"
@@ -38,9 +40,8 @@
 #include "rp_proto.h"
 #include "rp_seed.h"
 
-#define RP_FW_VERSION       "0.3.1-sim"
+#define RP_FW_VERSION       "0.4.0-sim"
 #define RP_MAX_LOADABLE_SFC (80u * 1024u)
-#define RP_HOSTLIST_CAP     4096u
 
 /* ---------------- Platform primitives ---------------- */
 
@@ -767,6 +768,22 @@ void rp_hal_i2c_slave_deinit(void) {
     i2c_unlock();
 }
 
+int rp_hal_i2c_slave_has_rx(void) {
+    i2c_lock();
+    if (g_i2c_sock == SIM_INVALID_SOCK) {
+        i2c_unlock();
+        return 0;
+    }
+    fd_set rfds;
+    FD_ZERO(&rfds);
+    FD_SET(g_i2c_sock, &rfds);
+    struct timeval tv = { 0, 0 };
+    int sel = select((int)g_i2c_sock + 1, &rfds, NULL, NULL, &tv);
+    int has = (sel > 0 && FD_ISSET(g_i2c_sock, &rfds)) ? 1 : 0;
+    i2c_unlock();
+    return has;
+}
+
 int rp_hal_i2c_slave_poll_rx(uint8_t out_frame[64]) {
     sim_tone_check_timers();
     i2c_lock();
@@ -818,6 +835,67 @@ void rp_hal_i2c_slave_set_tx(const uint8_t frame[64]) {
     }
     i2c_unlock();
 }
+
+/* ---------------- Virtual 1.3" SPI OLED Panel (SH1106/SSD1306) ---------------- */
+
+#if CH_HAS_LOCAL_OLED
+static uint8_t g_sim_oled_fb[CH_OLED_FB_BYTES];
+
+static void sim_oled_trace(const char *fmt, ...) {
+    const char *path = getenv("SOFIA_SIM_OLED_TRACE");
+    if (!path || !path[0]) return;
+    FILE *f = fopen(path, "a");
+    if (!f) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fputc('\n', f);
+    fclose(f);
+}
+
+static uint32_t sim_oled_lit_pixels(void) {
+    uint32_t cnt = 0u;
+    for (size_t i = 0; i < CH_OLED_FB_BYTES; i++) {
+        uint8_t b = g_sim_oled_fb[i];
+        while (b) { cnt += (b & 1u); b >>= 1; }
+    }
+    return cnt;
+}
+
+int rp_hal_oled_hw_init(void) {
+    memset(g_sim_oled_fb, 0, sizeof(g_sim_oled_fb));
+    sim_oled_trace("INIT spi_hz=%u col_off=%u", (unsigned)CH_OLED_SPI_HZ, (unsigned)CH_OLED_COL_OFFSET);
+    return 0;
+}
+void rp_hal_oled_hw_set_power(int on) {
+    sim_oled_trace("POWER %d", on ? 1 : 0);
+}
+void rp_hal_oled_hw_set_contrast(uint8_t contrast) {
+    sim_oled_trace("CONTRAST %u", (unsigned)contrast);
+}
+void rp_hal_oled_hw_set_invert(int inv) {
+    sim_oled_trace("INVERT %d", inv ? 1 : 0);
+}
+void rp_hal_oled_hw_set_rotation(int rot180) {
+    sim_oled_trace("ROT %d", rot180 ? 180 : 0);
+}
+void rp_hal_oled_hw_send_page(uint8_t page, const uint8_t data[128]) {
+    if (page >= CH_OLED_PAGES) return;
+    memcpy(g_sim_oled_fb + (size_t)page * CH_OLED_WIDTH, data, CH_OLED_WIDTH);
+    uint32_t crc = rp_crc32(g_sim_oled_fb, CH_OLED_FB_BYTES);
+    sim_oled_trace("PAGE p=%u crc=0x%08X lit=%u frames=%u",
+                   (unsigned)page, (unsigned)crc, (unsigned)sim_oled_lit_pixels(),
+                   (unsigned)chaino_oled_frame_count());
+}
+#else
+int  rp_hal_oled_hw_init(void) { return -1; }
+void rp_hal_oled_hw_set_power(int on) { (void)on; }
+void rp_hal_oled_hw_set_contrast(uint8_t contrast) { (void)contrast; }
+void rp_hal_oled_hw_set_invert(int inv) { (void)inv; }
+void rp_hal_oled_hw_set_rotation(int rot180) { (void)rot180; }
+void rp_hal_oled_hw_send_page(uint8_t page, const uint8_t data[128]) { (void)page; (void)data; }
+#endif
 
 /* ---------------- Dual-core Shared State ---------------- */
 
@@ -1175,7 +1253,12 @@ static void handle_command(const rp_Frame *cmd) {
     switch (cmd->type) {
     case RP_PKT_STOP:
         vm_clear_stop_idle_locked();
-        if (g_sim_role != CH_ROLE_SLAVE) g_board_state = RP_STATE_IDLE;
+        if (g_sim_role == CH_ROLE_SLAVE) {
+            chaino_slave_reset_session();
+            chaino_oled_flush(rp_hal_micros());
+        } else {
+            g_board_state = RP_STATE_IDLE;
+        }
         send_ack(RP_PKT_STOP, cmd->seq, 0);
         break;
 
@@ -1378,17 +1461,21 @@ int main(int argc, char **argv) {
     rp_hal_board_id(g_board_id);
 
     rp_pool_init(&g_vm_pool, g_vm_arena, sizeof g_vm_arena);
-    if (rp_host_build_hostlist_cache(rp_alloc_cb, &g_vm_pool,
-                                     g_hostlist_cache, sizeof g_hostlist_cache,
-                                     &g_hostlist_len, &g_host_api_hash) != 0) {
-        fprintf(stderr, "sim_chaino: failed to build hostlist cache\n");
+    int hl_rc = rp_host_build_hostlist_cache(rp_alloc_cb, &g_vm_pool,
+                                             g_hostlist_cache, sizeof g_hostlist_cache,
+                                             &g_hostlist_len, &g_host_api_hash);
+    if (hl_rc != 0) {
+        fprintf(stderr, "sim_chaino: failed to build hostlist cache (rc=%d, used=%u, peak=%u)\n",
+                hl_rc, (unsigned)g_vm_pool.used, (unsigned)g_vm_pool.peak);
         return 1;
     }
 
     if (g_sim_role == CH_ROLE_SLAVE) {
         g_board_state = RP_STATE_SLAVE;
+        chaino_oled_boot_init(g_chain_addr, 1);
         chaino_slave_init(g_chain_addr, RP_FW_VERSION);
     } else {
+        chaino_oled_boot_init(g_chain_addr, 0);
         chaino_master_init(CH_I2C_DEFAULT_HZ);
         chaino_master_cleanup_all_slaves();
     }
@@ -1412,6 +1499,7 @@ int main(int argc, char **argv) {
         while (!g_eof) {
             if (g_sim_role == CH_ROLE_SLAVE) {
                 chaino_slave_poll();
+                chaino_oled_service(rp_hal_micros());
             }
             sim_tone_check_timers();
             rp_Frame cmd;

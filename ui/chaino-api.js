@@ -6,35 +6,46 @@
   const p = (name, type, optional = false) => ({ name, type, optional });
   const fn = (params, doc, returns = null) => ({ params, rest: false, doc, returns });
 
-  function buildChainoModule() {
+  function buildChainoModules() {
     const chainoBaseMethods = {
       getAddr: fn([], '보드/노드 I²C 주소 반환 (0=로컬 마스터, 0x08..0x77=원격 슬레이브)', 'num'),
       setAddr: fn([p('newAddr', 'num')], 'I²C 주소(0x08..0x77)를 Flash에 저장 (다음 리셋 시 적용)'),
       isLocal: fn([], '로컬 마스터 보드이면 true, 원격 슬레이브이면 false', 'bool'),
-      who: fn([], "보드/모듈 식별 문자열 반환 (예: 'Chaino_Hana', 'Chaino_Pico')", 'str'),
-      getVersion: fn([], "펌웨어 버전 문자열 반환 (예: '0.3.1')", 'str'),
+      who: fn([], "보드/모듈 식별 문자열 반환 (예: 'Chaino_Hana', 'Chaino_Pico', 'Chaino_Oled')", 'str'),
+      getVersion: fn([], "펌웨어 버전 문자열 반환 (예: '0.4.0')", 'str'),
       ping: fn([], '보드 연결 상태 확인 (true/false)', 'bool'),
       tempC: fn([], 'RP2040 온칩 온도(°C) 반환', 'num'),
       close: fn([], '보드 핸들 닫기'),
     };
 
-    const hanaMethods = Object.assign({}, chainoBaseMethods, {
+    const rppBoardMethods = Object.assign({}, chainoBaseMethods, {
       Pin: fn(
         [p('pin', 'num'), p('mode', 'num', true), p('initialOut', 'bool', true)],
-        'GPIO 핀 객체 생성 (mode 기본값: ch.IN)',
-        'Pin',
+        'GPIO 핀 객체 생성 (mode 기본값: rpp.IN)',
+        'rpp.Pin',
       ),
-      Adc: fn([p('pin', 'num')], 'ADC 입력 객체 생성 (Hana: GP26..29, Pico: GP26..28)', 'Adc'),
-      Pwm: fn([p('pin', 'num'), p('freq', 'num', true)], 'PWM 출력 객체 생성 (기본 주파수 1000 Hz)', 'Pwm'),
+      Adc: fn([p('pin', 'num')], 'ADC 입력 객체 생성 (Hana: GP26..29, Pico: GP26..28)', 'rpp.Adc'),
+      Pwm: fn([p('pin', 'num'), p('freq', 'num', true)], 'PWM 출력 객체 생성 (기본 주파수 1000 Hz)', 'rpp.Pwm'),
       Neopixel: fn(
         [p('pin', 'num'), p('count', 'num'), p('order', 'num', true)],
-        'NeoPixel LED 스트립 객체 생성 (기본 색순서: ch.GRB, 명시적 show() 방식)',
-        'Neopixel',
+        'NeoPixel LED 스트립 객체 생성 (기본 색순서: rpp.GRB, 명시적 show() 방식)',
+        'rpp.Neopixel',
       ),
-      Tone: fn([p('pin', 'num')], '부저/음정 재생 Tone 객체 생성 (해당 PWM 슬라이스 독점)', 'Tone'),
+      Tone: fn([p('pin', 'num')], '부저/음정 재생 Tone 객체 생성 (해당 PWM 슬라이스 독점)', 'rpp.Tone'),
     });
 
-    return {
+    const gpioConstants = {
+      OUT: { type: 'num', doc: 'GPIO 출력 모드 (0)' },
+      IN: { type: 'num', doc: 'GPIO 입력 모드 (1)' },
+      IN_PULL_UP: { type: 'num', doc: 'GPIO 풀업 입력 모드 (2)' },
+      IN_PULL_DOWN: { type: 'num', doc: 'GPIO 풀다운 입력 모드 (3)' },
+      GRB: { type: 'num', doc: 'NeoPixel 색순서 GRB (10, 기본값)' },
+      RGB: { type: 'num', doc: 'NeoPixel 색순서 RGB (11)' },
+      GRBW: { type: 'num', doc: 'NeoPixel 색순서 GRBW (12)' },
+      RGBW: { type: 'num', doc: 'NeoPixel 색순서 RGBW (13)' },
+    };
+
+    const chainoMod = {
       importable: true,
       prefix: 'ch',
       functions: {
@@ -46,16 +57,7 @@
         note: fn([p('name', 'str')], "음이름을 주파수(Hz)로 변환 (예: 'C4', 'A4', '도', '솔#5')", 'num'),
         scan: fn([], 'I²C1 체인(0x08..0x77) 스캔 후 응답한 슬레이브 주소 리스트 반환', 'list'),
       },
-      constants: {
-        OUT: { type: 'num', doc: 'GPIO 출력 모드 (0)' },
-        IN: { type: 'num', doc: 'GPIO 입력 모드 (1)' },
-        IN_PULL_UP: { type: 'num', doc: 'GPIO 풀업 입력 모드 (2)' },
-        IN_PULL_DOWN: { type: 'num', doc: 'GPIO 풀다운 입력 모드 (3)' },
-        GRB: { type: 'num', doc: 'NeoPixel 색순서 GRB (10, 기본값)' },
-        RGB: { type: 'num', doc: 'NeoPixel 색순서 RGB (11)' },
-        GRBW: { type: 'num', doc: 'NeoPixel 색순서 GRBW (12)' },
-        RGBW: { type: 'num', doc: 'NeoPixel 색순서 RGBW (13)' },
-      },
+      constants: {},
       classes: {
         Chaino: {
           parent: null,
@@ -63,15 +65,30 @@
           init: fn([p('addr', 'num', true)], 'Chaino 보드 핸들 생성 (0=로컬, 0x08..0x77=원격 슬레이브)'),
           methods: chainoBaseMethods,
         },
-        Hana: {
-          parent: 'Chaino',
-          doc: 'Chaino Hana/Pico 보드 I/O 팩토리 (Pin, Adc, Pwm, Neopixel, Tone)',
-          init: fn([p('addr', 'num', true)], 'Hana 보드 핸들 생성 (0=로컬 마스터, 0x08..0x77=원격 슬레이브)'),
-          methods: hanaMethods,
+      },
+    };
+
+    const rppMod = {
+      importable: true,
+      prefix: 'rpp',
+      functions: {},
+      constants: Object.assign({}, gpioConstants),
+      classes: {
+        Rp2040: {
+          parent: 'chaino.Chaino',
+          doc: 'RP2040 MCU 제어 보드 클래스 (Pin, Adc, Pwm, Neopixel, Tone 팩토리)',
+          init: fn([p('addr', 'num', true)], 'RP2040 보드 핸들 생성 (0=로컬 마스터, 0x08..0x77=원격 슬레이브)'),
+          methods: rppBoardMethods,
+        },
+        Rp2350: {
+          parent: 'chaino.Chaino',
+          doc: 'RP2350 MCU 제어 보드 클래스 (Pin, Adc, Pwm, Neopixel, Tone 팩토리)',
+          init: fn([p('addr', 'num', true)], 'RP2350 보드 핸들 생성 (0=로컬 마스터, 0x08..0x77=원격 슬레이브)'),
+          methods: rppBoardMethods,
         },
         Pin: {
           parent: null,
-          doc: 'GPIO 디지털 입출력 핀 (hana.Pin(pin, mode)로 생성)',
+          doc: 'GPIO 디지털 입출력 핀 (board.Pin(pin, mode)로 생성)',
           init: fn([p('board', 'obj'), p('pin', 'num'), p('mode', 'num', true), p('initialOut', 'bool', true)], 'Pin 객체 생성'),
           methods: {
             read: fn([], '현재 핀 디지털 상태 읽기 (true=HIGH, false=LOW)', 'bool'),
@@ -131,14 +148,231 @@
         },
       },
     };
+
+    const hanaMod = {
+      importable: true,
+      prefix: 'hana',
+      functions: {},
+      constants: Object.assign({}, gpioConstants),
+      classes: {
+        Hana: {
+          parent: 'rpp.Rp2040',
+          doc: 'Chaino Hana 보드 I/O 팩토리 (rpp.Rp2040 상속: Pin, Adc, Pwm, Neopixel, Tone)',
+          init: fn([p('addr', 'num', true)], 'Hana 보드 핸들 생성 (0=로컬 마스터, 0x08..0x77=원격 슬레이브)'),
+          methods: rppBoardMethods,
+        },
+      },
+    };
+
+    const dispMethods = {
+      setX: fn([p('x', 'num')], 'X 좌표 설정 (self 반환)'),
+      getX: fn([], '현재 X 좌표 반환', 'num'),
+      setY: fn([p('y', 'num')], 'Y 좌표 설정 (self 반환)'),
+      getY: fn([], '현재 Y 좌표 반환', 'num'),
+      setXY: fn([p('x', 'num'), p('y', 'num')], 'X, Y 좌표 동시 설정 (self 반환)'),
+      setAnchor: fn([p('ax', 'num'), p('ay', 'num')], '기준점 비율 설정 (기본 0.5, 0.5)'),
+      setAnchorX: fn([p('ax', 'num')], '가로 기준점 설정'),
+      getAnchorX: fn([], '가로 기준점 반환', 'num'),
+      setAnchorY: fn([p('ay', 'num')], '세로 기준점 설정'),
+      getAnchorY: fn([], '세로 기준점 반환', 'num'),
+      setRot: fn([p('deg', 'num')], '시계 방향 회전 각도(도) 설정'),
+      getRot: fn([], '현재 회전 각도(도) 반환', 'num'),
+      setScale: fn([p('s', 'num')], '가로/세로 배율 동시 설정'),
+      setScaleX: fn([p('sx', 'num')], '가로 배율 설정 (음수=좌우 뒤집기)'),
+      getScaleX: fn([], '가로 배율 반환', 'num'),
+      setScaleY: fn([p('sy', 'num')], '세로 배율 설정 (음수=상하 뒤집기)'),
+      getScaleY: fn([], '세로 배율 반환', 'num'),
+      hide: fn([], '객체 숨기기 (self 반환)'),
+      show: fn([], '객체 다시 보이기 (self 반환)'),
+      isShown: fn([], '표시 상태 반환', 'bool'),
+      toFront: fn([], '그리기 순서 맨 위로 이동'),
+      toBack: fn([], '그리기 순서 맨 아래로 이동'),
+      remove: fn([], '화면에서 제거하고 슬롯 해제'),
+      setDx: fn([p('vx', 'num')], '초당 X 이동 속도 설정 (OLED 내부 FPS 자동 실행)'),
+      getDx: fn([], '초당 X 이동 속도 반환', 'num'),
+      setDy: fn([p('vy', 'num')], '초당 Y 이동 속도 설정 (OLED 내부 FPS 자동 실행)'),
+      getDy: fn([], '초당 Y 이동 속도 반환', 'num'),
+      setDrot: fn([p('vrot', 'num')], '초당 회전 속도(도/초) 설정'),
+      getDrot: fn([], '초당 회전 속도 반환', 'num'),
+      stopMove: fn([], 'dx, dy, drot 모두 0으로 정지'),
+      blink: fn([p('secs', 'num'), p('count', 'num', true)], 'secs 주기로 깜빡이기 (count 생략=1회, math.HUGE=무한)'),
+      stopBlink: fn([], '깜빡임 정지'),
+    };
+
+    const shapeMethods = Object.assign({}, dispMethods, {
+      setColor: fn([p('color', 'any')], '채움 색 설정 (1/true=흰색, 0/false=검정, nil=채우지 않음)'),
+      getColor: fn([], '채움 색 반환 (1, 0, nil)'),
+      setLineColor: fn([p('color', 'any')], '테두리 색 설정 (안쪽 테두리)'),
+      getLineColor: fn([], '테두리 색 반환'),
+      setLineWidth: fn([p('w', 'num')], '테두리 두께 설정 (1..8)'),
+      getLineWidth: fn([], '테두리 두께 반환', 'num'),
+      getWidth: fn([], '도형 너비 반환', 'num'),
+      getHeight: fn([], '도형 높이 반환', 'num'),
+      setPoints: fn([p('points', 'list')], '커스텀 Shape 꼭짓점 목록 설정 (3..12개)'),
+      getPoints: fn([], '커스텀 Shape 꼭짓점 목록 반환', 'list'),
+    });
+
+    const oledBoardMethods = Object.assign({}, chainoBaseMethods, {
+      width: fn([], 'OLED 화면 너비 (128)', 'num'),
+      height: fn([], 'OLED 화면 높이 (64)', 'num'),
+      setFps: fn([p('fps', 'num')], '내부 고정 갱신 FPS 설정 (0..60, 기본 30)'),
+      getFps: fn([], '현재 설정된 FPS 반환', 'num'),
+      setBg: fn([p('color', 'any')], '배경색 설정 (0=검정, 1=흰색)'),
+      getBg: fn([], '현재 배경색 반환', 'num'),
+      setContrast: fn([p('ratio', 'num')], '화면 밝기 설정 (0.0 .. 1.0)'),
+      setInvert: fn([p('on', 'bool')], '화면 반전 설정'),
+      setRotation: fn([p('deg', 'num')], '화면 회전 설정 (0 또는 180)'),
+      setPower: fn([p('on', 'bool')], '디스플레이 전원 ON/OFF'),
+      freeze: fn([p('on', 'bool')], '일괄 수정 중 렌더링 일시 중지 (false 시 기준 시각 재설정)'),
+      flush: fn([], '즉시 1프레임 렌더링 및 SPI 전송'),
+      clear: fn([], '등록된 모든 Display 객체 제거'),
+      getCount: fn([], '현재 활성 Display 객체 수 반환', 'num'),
+      Rect: fn([p('w', 'num'), p('h', 'num'), p('color', 'any', true)], '사각형 Display 객체 생성', 'oled.Rect'),
+      Circle: fn([p('r', 'num'), p('color', 'any', true)], '원 Display 객체 생성', 'oled.Circle'),
+      RoundRect: fn([p('w', 'num'), p('h', 'num'), p('color', 'any', true)], '둥근 사각형 Display 객체 생성', 'oled.RoundRect'),
+      Polygon: fn([p('r', 'num'), p('sides', 'num'), p('color', 'any', true)], '정다각형 Display 객체 생성 (3..12변)', 'oled.Polygon'),
+      Shape: fn([p('points', 'list'), p('color', 'any', true)], '꼭짓점 커스텀 도형 생성', 'oled.Shape'),
+      Line: fn([p('x1', 'num'), p('y1', 'num'), p('x2', 'num'), p('y2', 'num'), p('color', 'any', true)], '선 Display 객체 생성', 'oled.Line'),
+      Text: fn([p('s', 'str'), p('color', 'any', true)], '문자열 Display 객체 생성', 'oled.Text'),
+      DotMap: fn([p('rowsOrW', 'any'), p('h', 'num', true)], '1비트(+투명) 점 그림 객체 생성 (최대 32x32)', 'oled.DotMap'),
+      Group: fn([], '여러 Display 객체를 묶는 Group 객체 생성', 'oled.Group'),
+    });
+
+    const oledMod = {
+      importable: true,
+      prefix: 'oled',
+      functions: {},
+      constants: {
+        ON: { type: 'num', doc: 'OLED 픽셀 켜짐 / 흰색 (1)' },
+        OFF: { type: 'num', doc: 'OLED 픽셀 꺼짐 / 검정 (0)' },
+      },
+      classes: {
+        Oled: {
+          parent: 'chaino.Chaino',
+          doc: '1.3" SPI OLED 모듈 보드 + 고정 FPS 장면 컨테이너',
+          init: fn([p('addr', 'num', true)], 'Oled 핸들 생성 (0=로컬 Chaino_Oled, 0x08..0x77=원격 슬레이브)'),
+          methods: oledBoardMethods,
+        },
+        Display: {
+          parent: null,
+          doc: '모든 OLED 표시 객체의 공통 부모 (직접 생성 불가, isObj 검사 가능)',
+          init: fn([], '직접 생성 불가'),
+          methods: dispMethods,
+        },
+        Shape: {
+          parent: 'oled.Display',
+          doc: '도형 공통 부모 및 커스텀 꼭짓점 도형 (3..12점)',
+          init: fn([p('oled', 'obj'), p('points', 'list'), p('color', 'any', true)], 'Shape 객체 생성'),
+          methods: shapeMethods,
+        },
+        Rect: {
+          parent: 'oled.Shape',
+          doc: '사각형 도형',
+          init: fn([p('oled', 'obj'), p('w', 'num'), p('h', 'num'), p('color', 'any', true)], 'Rect 객체 생성'),
+          methods: Object.assign({}, shapeMethods, {
+            setWidth: fn([p('w', 'num')], '가로 크기 설정'),
+            setHeight: fn([p('h', 'num')], '세로 크기 설정'),
+          }),
+        },
+        Circle: {
+          parent: 'oled.Shape',
+          doc: '원 도형',
+          init: fn([p('oled', 'obj'), p('r', 'num'), p('color', 'any', true)], 'Circle 객체 생성'),
+          methods: Object.assign({}, shapeMethods, {
+            setRadius: fn([p('r', 'num')], '반지름 설정'),
+            getRadius: fn([], '반지름 반환', 'num'),
+          }),
+        },
+        RoundRect: {
+          parent: 'oled.Shape',
+          doc: '둥근 모서리 사각형 도형',
+          init: fn([p('oled', 'obj'), p('w', 'num'), p('h', 'num'), p('color', 'any', true)], 'RoundRect 객체 생성'),
+          methods: Object.assign({}, shapeMethods, {
+            setWidth: fn([p('w', 'num')], '가로 크기 설정'),
+            setHeight: fn([p('h', 'num')], '세로 크기 설정'),
+            setCornerRadius: fn([p('r', 'num')], '모서리 반지름 설정'),
+            getCornerRadius: fn([], '모서리 반지름 반환', 'num'),
+          }),
+        },
+        Polygon: {
+          parent: 'oled.Shape',
+          doc: '정다각형 도형 (3..12변)',
+          init: fn([p('oled', 'obj'), p('r', 'num'), p('sides', 'num'), p('color', 'any', true)], 'Polygon 객체 생성'),
+          methods: Object.assign({}, shapeMethods, {
+            setRadius: fn([p('r', 'num')], '반지름 설정'),
+            getRadius: fn([], '반지름 반환', 'num'),
+            setSides: fn([p('sides', 'num')], '변 개수 설정 (3..12)'),
+            getSides: fn([], '변 개수 반환', 'num'),
+          }),
+        },
+        Line: {
+          parent: 'oled.Shape',
+          doc: '직선 도형',
+          init: fn([p('oled', 'obj'), p('x1', 'num'), p('y1', 'num'), p('x2', 'num'), p('y2', 'num'), p('color', 'any', true)], 'Line 객체 생성'),
+          methods: Object.assign({}, shapeMethods, {
+            setFrom: fn([p('x1', 'num'), p('y1', 'num')], '시작점 설정'),
+            setTo: fn([p('x2', 'num'), p('y2', 'num')], '끝점 설정'),
+          }),
+        },
+        Text: {
+          parent: 'oled.Display',
+          doc: '텍스트 표시 객체 (5x7 ASCII, 배수 확대, 줄바꿈)',
+          init: fn([p('oled', 'obj'), p('s', 'str'), p('color', 'any', true)], 'Text 객체 생성'),
+          methods: Object.assign({}, dispMethods, {
+            setText: fn([p('s', 'str')], '표시 문자열 설정'),
+            getText: fn([], '현재 문자열 반환', 'str'),
+            setColor: fn([p('color', 'any')], '글자 색 설정'),
+            getColor: fn([], '글자 색 반환'),
+            setFont: fn([p('name', 'str'), p('size', 'num', true)], "글꼴 설정 ('basic')"),
+            getFont: fn([], '글꼴 이름 반환', 'str'),
+            setFontSize: fn([p('size', 'num')], '글꼴 크기 설정 (8의 배수: 8..48)'),
+            getFontSize: fn([], '글꼴 크기 반환', 'num'),
+            setWidth: fn([p('w', 'num', true)], '줄바꿈 너비 설정 (생략 시 해제)'),
+            setLineSpacing: fn([p('px', 'num')], '줄 간격 추가 픽셀 설정'),
+            getLineSpacing: fn([], '줄 간격 반환', 'num'),
+            getWidth: fn([], '측정된 글 너비 반환', 'num'),
+            getHeight: fn([], '측정된 글 높이 반환', 'num'),
+          }),
+        },
+        DotMap: {
+          parent: 'oled.Display',
+          doc: '1비트(+투명) 픽셀 스프라이트/아이콘 (최대 32x32)',
+          init: fn([p('oled', 'obj'), p('rowsOrW', 'any'), p('h', 'num', true)], 'DotMap 객체 생성'),
+          methods: Object.assign({}, dispMethods, {
+            point: fn([p('x', 'num'), p('y', 'num'), p('color', 'any')], '점 하나 설정 (1/0/nil)'),
+            getPoint: fn([p('x', 'num'), p('y', 'num')], '점 색 조회 (1/0/nil)'),
+            clear: fn([p('color', 'any', true)], '모든 점 초기화 (기본 nil)'),
+            getWidth: fn([], '가로 크기 반환', 'num'),
+            getHeight: fn([], '세로 크기 반환', 'num'),
+          }),
+        },
+        Group: {
+          parent: 'oled.Display',
+          doc: '여러 Display 객체를 묶어 이동·회전·숨김 제어',
+          init: fn([p('oled', 'obj')], 'Group 객체 생성'),
+          methods: Object.assign({}, dispMethods, {
+            add: fn([p('obj', 'obj')], '객체를 그룹에 추가 (로컬 좌표 0,0으로 이동)'),
+            clear: fn([], '그룹 안의 모든 자식 제거'),
+            getChild: fn([p('idx', 'num')], 'idx번째 자식 반환 (0부터)'),
+            getNumChildren: fn([], '자식 개수 반환', 'num'),
+          }),
+        },
+      },
+    };
+
+    return { chaino: chainoMod, rpp: rppMod, hana: hanaMod, oled: oledMod };
   }
 
   function mergeWithStdlib(stdApi) {
     const api = JSON.parse(JSON.stringify(stdApi || { modules: {}, colon: {}, basic: {}, globals: {} }));
     api.modules = api.modules || {};
-    api.modules.chaino = buildChainoModule();
+    const mods = buildChainoModules();
+    api.modules.chaino = mods.chaino;
+    api.modules.rpp = mods.rpp;
+    api.modules.hana = mods.hana;
+    api.modules.oled = mods.oled;
     return api;
   }
 
-  window.ChainoApi = { buildChainoModule, mergeWithStdlib };
+  window.ChainoApi = { buildChainoModules, mergeWithStdlib };
 })();

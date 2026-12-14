@@ -1,0 +1,23 @@
+-- Oled 예제 04: Hana 마스터에서 I2C 슬레이브 Chaino_Oled(0x41) 원격 제어
+import chaino as ch
+import hana
+import oled
+
+let master = hana.Hana()
+let scr = oled.Oled(0x41) -- M/S 스위치를 S로 둔 Chaino_Oled 슬레이브(0x41)
+
+scr.Rect(128, 64, nil).setLineColor(1).setXY(64, 32)
+scr.Text('HANA -> OLED', 1).setXY(64, 10)
+let info = scr.Text('TEMP: --.-C', 1).setXY(64, 34)
+let dot  = scr.Circle(3, 1).setXY(116, 10).blink(0.5, math.HUGE)
+
+for _ = 1, 10 do
+    let tc = master.tempC()
+    info.setText('TEMP: {tc}C')
+    ch.sleep(200)
+end
+
+dot.remove()
+scr.close()
+master.close()
+print("remote oled done")

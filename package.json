@@ -1,6 +1,6 @@
 {
   "name": "sofia-ide-chaino",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Sofia Chaino 전용 IDE (Tauri v2 + Rust + Monaco)",
   "scripts": {

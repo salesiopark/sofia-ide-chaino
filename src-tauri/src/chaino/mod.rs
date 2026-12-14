@@ -22,8 +22,10 @@ pub struct ChainoPaths {
     pub chaino_root: PathBuf,
     pub hostlist_txt: PathBuf,
     pub uf2_hana: PathBuf,
+    pub uf2_oled: PathBuf,
     pub uf2_pico: PathBuf,
     pub sim_hana: PathBuf,
+    pub sim_oled: PathBuf,
     pub sim_pico: PathBuf,
     pub examples_dir: PathBuf,
     pub docs_dir: PathBuf,
@@ -149,8 +151,10 @@ impl ChainoPaths {
             python_is_embedded,
             hostlist_txt: chaino_root.join("hostlist.txt"),
             uf2_hana: build_dir.join("sofia-chaino-hana.uf2"),
+            uf2_oled: build_dir.join("sofia-chaino-oled.uf2"),
             uf2_pico: build_dir.join("sofia-chaino-pico.uf2"),
             sim_hana: build_dir.join(format!("sim_chaino_hana{}", exe_ext)),
+            sim_oled: build_dir.join(format!("sim_chaino_oled{}", exe_ext)),
             sim_pico: build_dir.join(format!("sim_chaino{}", exe_ext)),
             examples_dir: chaino_root.join("examples"),
             docs_dir: chaino_root.join("docs"),
@@ -267,7 +271,7 @@ mod integration_tests {
         let sf = tmp_dir.join("loop.sf");
         std::fs::write(
             &sf,
-            "import chaino as ch\nlet h = ch.Hana()\nprint('started')\nwhile true do\n    ch.sleep(50)\nend\n",
+            "import chaino as ch\nimport hana\nlet h = hana.Hana()\nprint('started')\nwhile true do\n    ch.sleep(50)\nend\n",
         )
         .unwrap();
 
@@ -326,18 +330,27 @@ mod integration_tests {
         assert!(paths.hostlist_txt.is_file(), "missing hostlist.txt");
         assert!(paths.uf2_hana.is_file(), "missing sofia-chaino-hana.uf2");
         assert!(paths.sim_hana.is_file(), "missing sim_chaino_hana.exe");
+        assert!(paths.sim_oled.is_file(), "missing sim_chaino_oled.exe");
 
         let examples = workspace::list_examples(&paths.examples_dir);
         let chaino_ex: Vec<_> = examples.iter().filter(|e| e.category == "chaino").collect();
+        let rpp_ex: Vec<_> = examples.iter().filter(|e| e.category == "rpp").collect();
         let hana_ex: Vec<_> = examples.iter().filter(|e| e.category == "hana").collect();
+        let oled_ex: Vec<_> = examples.iter().filter(|e| e.category == "oled").collect();
         assert!(chaino_ex.len() >= 4, "expected >=4 Chaino examples, found {}", chaino_ex.len());
+        assert!(rpp_ex.len() >= 2, "expected >=2 RPP examples, found {}", rpp_ex.len());
         assert!(hana_ex.len() >= 10, "expected >=10 Hana examples, found {}", hana_ex.len());
+        assert!(oled_ex.len() >= 4, "expected >=4 Oled examples, found {}", oled_ex.len());
         assert!(chaino_ex.iter().all(|e| e.category_label == "Chaino"));
+        assert!(rpp_ex.iter().all(|e| e.category_label == "RPP"));
         assert!(hana_ex.iter().all(|e| e.category_label == "Hana"));
+        assert!(oled_ex.iter().all(|e| e.category_label == "Oled"));
 
         let manuals = workspace::list_manuals(&paths.docs_dir);
         assert!(manuals.iter().any(|m| m.id == "chaino"));
+        assert!(manuals.iter().any(|m| m.id == "rpp"));
         assert!(manuals.iter().any(|m| m.id == "hana"));
+        assert!(manuals.iter().any(|m| m.id == "oled"));
 
         if paths.compiler_py.is_file() {
             let hostlist = std::fs::read_to_string(&paths.hostlist_txt).unwrap();

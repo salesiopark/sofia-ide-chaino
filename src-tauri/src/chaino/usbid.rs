@@ -1056,6 +1056,15 @@ pub fn detect_chaino_status(
             size: fs::metadata(hana_uf2).map(|m| m.len()).unwrap_or(0),
         },
     );
+    let oled_uf2 = hana_uf2.with_file_name("sofia-chaino-oled.uf2");
+    uf2_variants.insert(
+        "oled".into(),
+        Uf2Variant {
+            path: oled_uf2.to_string_lossy().into_owned(),
+            ready: oled_uf2.is_file(),
+            size: fs::metadata(&oled_uf2).map(|m| m.len()).unwrap_or(0),
+        },
+    );
     uf2_variants.insert(
         "pico".into(),
         Uf2Variant {

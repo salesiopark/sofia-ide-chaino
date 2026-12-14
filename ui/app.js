@@ -669,11 +669,18 @@
     setDiagnostics([]);
     clearOutput();
     showPanelTab('output');
+    let simBoard = 'hana';
+    if (sim && activeTabId && tabs.has(activeTabId)) {
+      const code = tabs.get(activeTabId).model.getValue();
+      if (/^\s*import\s+oled\b/m.test(code) && !/oled\.Oled\(\s*0x[0-9a-fA-F]+|\boled\.Oled\(\s*[1-9]/.test(code)) {
+        simBoard = 'oled';
+      }
+    }
     try {
       await invoke('chaino_run_file', {
         filePath: file,
         sim: !!sim,
-        board: 'hana',
+        board: simBoard,
         port: null,
       });
     } catch (err) {
@@ -1118,7 +1125,11 @@
       lbl.textContent = '보드 프로필:';
       const sel = document.createElement('select');
       sel.className = 'chaino-input';
-      for (const [val, txt] of [['hana', 'Chaino_Hana (RP2040-Zero)'], ['pico', 'Raspberry Pi Pico']]) {
+      for (const [val, txt] of [
+        ['hana', 'Chaino_Hana (RP2040-Zero)'],
+        ['oled', 'Chaino_Oled (1.3" SPI OLED)'],
+        ['pico', 'Raspberry Pi Pico'],
+      ]) {
         const opt = document.createElement('option');
         opt.value = val;
         opt.textContent = txt;

@@ -1,6 +1,6 @@
 [package]
 name = "ide-chaino"
-version = "0.1.0"
+version = "0.2.0"
 description = "Sofia Chaino 전용 IDE (Tauri v2 + Rust Chaino Core + Monaco)"
 authors = ["Sofia"]
 edition = "2021"
