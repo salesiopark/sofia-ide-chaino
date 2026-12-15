@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from chaino_image import package
 
 PROFILES = ('hana', 'oled', 'pico')
+MODULE_RPC_PROTOCOL = 2  # v2: multi-return JSON array responses ([v1, v2, ...])
 RESERVED = {'Chaino', 'Hana', 'Oled', 'Rp2040', 'Rp2350', 'GRB', 'RGB', 'GRBW', 'RGBW',
             'OLED_ON', 'OLED_OFF', 'init', 'close', 'getAddr', 'setAddr', 'who', 'isLocal',
             'getVersion', 'ping', 'tempC', 'main'}
@@ -45,12 +46,13 @@ def public_name(name):
 
 def fingerprint(api):
     # Only identifiers and the public contract go on the wire, not release/build names.
-    body = json.dumps([api['id'], api['methods'], 1], separators=(',', ':'), sort_keys=True)
+    body = json.dumps([api['id'], api['methods'], api.get('protocol', MODULE_RPC_PROTOCOL)],
+                      separators=(',', ':'), sort_keys=True)
     return zlib.crc32(body.encode())
 
 
 def check_api(api):
-    if not isinstance(api, dict) or api.get('protocol') != 1:
+    if not isinstance(api, dict) or api.get('protocol') != MODULE_RPC_PROTOCOL:
         raise ValueError('unsupported module API protocol')
     public_name(api.get('name'))
     if not isinstance(api.get('id'), str) or not re.fullmatch(r'[a-zA-Z0-9_.-]{1,80}', api['id']):
@@ -86,7 +88,7 @@ def local_api(cfg, classes, require_exports):
         # Local-only convenience. No wire API is generated without an explicit allowlist.
         return None, driver
     api = dict(name=name, id=cfg.get('MODULE_ID', name), version=cfg.get('VERSION', '1.0.0'),
-               protocol=1, methods=[])
+               protocol=MODULE_RPC_PROTOCOL, methods=[])
     for method in exports:
         fn = methods.get(method)
         if not fn or fn.vararg or any(d is not None for d in fn.defaults):
@@ -155,7 +157,7 @@ class {name}(ch.Chaino)
         if not self._active then error('device is closed') end
         {direct}
         let response = ch.moduleCall(self.getAddr(), {key}, {index}, json.encode({{{params}}}))
-        if response ~= '' then return json.decode(response) end
+        if response ~= '' then return unpack(json.decode(response)) end
     end
 """
     return code + 'end\n'
@@ -183,9 +185,9 @@ func _dispatch(op, payload)
         params = ', '.join(f'args[{i}]' for i in range(count))
         code += f"""    if op == {index} then
         if len(args) ~= {count} then error('bad argument count') end
-        let value = _device.{name}({params})
-        if value == nil then return '' end
-        return json.encode(value)
+        let values = {{ _device.{name}({params}) }}
+        if len(values) == 0 then return '' end
+        return json.encode(values)
     end
 """
     return code + """    error('unknown module method')

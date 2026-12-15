@@ -105,11 +105,11 @@ typedef struct ch_RemoteNodeTrack {
     uint8_t  active;
     uint8_t  addr;
     uint16_t open_devs;
+    uint32_t session_id; /* independent session ID per remote node */
     uint64_t heartbeat_due;
 } ch_RemoteNodeTrack;
 
-static char g_fw_version[24] = "0.3.0";
-static uint32_t g_vm_session_id = 1u;
+static char g_fw_version[24] = "0.6.0";
 static ch_RemoteNodeTrack g_remote_nodes[CH_MAX_REMOTE_NODES];
 #define RP_MAX_EXIT_HOOKS 32u
 
@@ -149,10 +149,17 @@ static int remote_ensure_tracked(uint8_t addr) {
             g_remote_nodes[i].active = 1;
             g_remote_nodes[i].addr = addr;
             g_remote_nodes[i].open_devs = 0;
+            g_remote_nodes[i].session_id = 0u;
+            g_remote_nodes[i].heartbeat_due = 0;
             return (int)i;
         }
     }
     return -1;
+}
+
+static uint32_t remote_session_id(uint8_t addr) {
+    int idx = remote_find_idx(addr);
+    return (idx >= 0) ? g_remote_nodes[idx].session_id : 0u;
 }
 
 static void remote_dev_inc(uint8_t addr) {
@@ -258,7 +265,7 @@ static int remote_rpc(uint8_t addr, uint8_t op,
                       ch_Frame *out_resp, uint32_t timeout_ms,
                       char *err_buf, size_t err_cap) {
     uint64_t t0 = rp_hal_millis();
-    int rc = chaino_master_rpc(addr, op, g_vm_session_id, req_p, req_len,
+    int rc = chaino_master_rpc(addr, op, remote_session_id(addr), req_p, req_len,
                                out_resp, timeout_ms, err_buf, err_cap);
     remote_note_rpc(addr, rc, t0);
     return rc;
@@ -328,7 +335,7 @@ static void rp_host_keepalive_step(int max_nodes) {
         uint64_t t0 = rp_hal_millis();
         if (t0 < n->heartbeat_due) continue;
         char err[64];
-        int rc = chaino_master_rpc(n->addr, CH_OP_HEARTBEAT, g_vm_session_id,
+        int rc = chaino_master_rpc(n->addr, CH_OP_HEARTBEAT, n->session_id,
                                    NULL, 0, NULL, 20u, err, sizeof err);
         n->heartbeat_due = rc == CH_RPC_ERR_SESSION_EXPIRED ? 0 : t0 + CH_HEARTBEAT_MS;
         g_hb_cursor = (idx + 1u) % CH_MAX_REMOTE_NODES;
@@ -666,9 +673,11 @@ static void board_init_impl(sf_Call *c, uint8_t kind, uint8_t caps) {
         ch_Frame resp;
         char err[128];
         uint64_t t0 = rp_hal_millis();
+        uint32_t node_sess = (existing >= 0) ? g_remote_nodes[existing].session_id
+                                             : chaino_master_new_session();
         int rpc_rc = (existing >= 0)
                          ? remote_rpc(addr, CH_OP_PING, NULL, 0, &resp, 0u, err, sizeof(err))
-                         : chaino_master_rpc(addr, CH_OP_SESSION_BEGIN, g_vm_session_id,
+                         : chaino_master_rpc(addr, CH_OP_SESSION_BEGIN, node_sess,
                                              NULL, 0, &resp, 0u, err, sizeof(err));
         if (rpc_rc != 0) {
             /* If node absent, scan bus to give a helpful hint (BUG-03: bounded by stored count) */
@@ -690,12 +699,29 @@ static void board_init_impl(sf_Call *c, uint8_t kind, uint8_t caps) {
                 sf_error(c, "%s (found: none)", err);
             }
         }
+        /* Duplicate address check: SESSION_BEGIN returns CH_WHO_NAME which is identical on two
+           same-model boards at 0x40; PING returns unique 16B board ID so wired-AND triggers CRC error. */
+        if (existing < 0) {
+            ch_Frame ping_resp;
+            char perr[128];
+            int prc = chaino_master_rpc(addr, CH_OP_PING, node_sess, NULL, 0,
+                                        &ping_resp, 0u, perr, sizeof(perr));
+            if (prc != 0) {
+                char cerr[64];
+                (void)chaino_master_rpc_cleanup(addr, CH_OP_SESSION_END, node_sess,
+                                                NULL, 0, 20u, cerr, sizeof(cerr));
+                sf_error(c, "node 0x%02X: duplicate I2C address or bus noise (%s)", addr, perr);
+            }
+        }
         int tracked = remote_ensure_tracked(addr);
         if (tracked < 0) {
             sf_error(c, "too many remote Chaino nodes open (max %u)", CH_MAX_REMOTE_NODES);
         }
-        if (existing < 0 && (resp.flags & CH_FLAG_LEASE))
-            g_remote_nodes[tracked].heartbeat_due = t0 + CH_HEARTBEAT_MS;
+        if (existing < 0) {
+            g_remote_nodes[tracked].session_id = node_sess;
+            if (resp.flags & CH_FLAG_LEASE)
+                g_remote_nodes[tracked].heartbeat_due = t0 + CH_HEARTBEAT_MS;
+        }
     }
 
     b->magic = CH_MAGIC_BOARD;
@@ -1760,17 +1786,19 @@ int rp_host_reset_ex(char *warn_buf, size_t warn_cap) {
     for (uint32_t i = 0; i < CH_MAX_REMOTE_NODES; i++) {
         if (!g_remote_nodes[i].active) continue;
         uint8_t addr = g_remote_nodes[i].addr;
+        uint32_t node_sess = g_remote_nodes[i].session_id;
         g_remote_nodes[i].heartbeat_due = 0;
         g_remote_nodes[i].active = 0;
         g_remote_nodes[i].addr = 0;
         g_remote_nodes[i].open_devs = 0;
+        g_remote_nodes[i].session_id = 0u;
 
         uint64_t now = rp_hal_millis();
         uint32_t rem = (now < total_deadline) ? (uint32_t)(total_deadline - now) : 0u;
         uint32_t node_budget = (rem > 60u) ? 60u : rem;
         char err[64];
         int rc = (node_budget > 0u)
-                     ? chaino_master_rpc_cleanup(addr, CH_OP_SESSION_END, g_vm_session_id,
+                     ? chaino_master_rpc_cleanup(addr, CH_OP_SESSION_END, node_sess,
                                                  NULL, 0, node_budget, err, sizeof(err))
                      : CH_RPC_ERR_COMM;
         if (rc != CH_RPC_OK && rc != CH_RPC_ERR_SESSION_EXPIRED) {
@@ -1786,8 +1814,8 @@ int rp_host_reset_ex(char *warn_buf, size_t warn_cap) {
         }
     }
 
-    /* 3. Advance session ID for the next VM run */
-    g_vm_session_id = chaino_master_new_session();
+    /* 3. Clear negotiated v2 capabilities for the next VM run */
+    chaino_master_clear_v2_all();
     return fail_count;
 }
 

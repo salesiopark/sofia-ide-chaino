@@ -92,8 +92,17 @@ class VirtualI2CBus:
             'busy_reads': 0,      # return synthetic BUSY on next N master reads
             'bus_err_writes': 0,  # return BUS_ERR on next N master writes
             'bus_err_op': None,   # optional op filter for bus_err_writes
+            'arb_lost_writes': 0, # return CH_I2C_ERR_ARB_LOST (4) on next N master writes
+            'arb_lost_op': None,  # optional op filter for arb_lost_writes
+            'partial_writes': 0,  # return CH_I2C_ERR_PARTIAL (5) on next N master writes
+            'corrupt_writes': 0,  # flip CRC byte on next N delivered master writes
+            'corrupt_write_op': None,
+            'wired_and_dup': {},  # addr -> secondary board_id(16B) simulating identical-model duplicate on bus
+            'redirect_addr': None,# (from_addr, to_addr, target_op): simulate 1-bit I2C address glitch!
+            'force_v1_slave': set(), # set of addrs simulating legacy v1 slave (strips CH_FLAG_V2_DUAL)
         }
-        self.stats = {'writes': 0, 'reads': 0, 'recovers': 0, 'corrupted': 0, 'busy_injected': 0}
+        self.stats = {'writes': 0, 'reads': 0, 'recovers': 0, 'corrupted': 0, 'busy_injected': 0,
+                      'short_writes': 0, 'long_writes': 0, 'short_reads': 0, 'long_reads': 0}
         self._stop = False
         self._srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -162,6 +171,10 @@ class VirtualI2CBus:
             wb = self.synthetic[addr]['who'].encode('utf-8')[:48]
             resp[12] = len(wb)
             resp[14:14 + len(wb)] = wb
+        elif op == 0x01:  # CH_OP_PING (unique 16B synthetic board ID)
+            bid = f'SYNTH{addr:02X}0000000000'[:16].encode('ascii')
+            resp[12] = 16
+            resp[14:30] = bid
         crc = _crc16_ccitt(resp[:62])
         struct.pack_into('<H', resp, 62, crc)
         self.synthetic[addr]['tx'] = bytes(resp)
@@ -197,7 +210,8 @@ class VirtualI2CBus:
         if kind == ord('R'):
             addr = arg
             with self.lock:
-                self.slaves[addr] = {'sock': conn, 'tx': bytes(64), 'tx_seq': 0}
+                self.slaves[addr] = {'sock': conn, 'tx': bytes(64), 'tx_seq': 0,
+                                     'ack_v1_64': None, 'ack_v2_32': None, 'ack_v2_64': None}
             try:
                 while not self._stop:
                     hdr = _recv_exact(conn, 2)
@@ -206,10 +220,24 @@ class VirtualI2CBus:
                     data = _recv_exact(conn, hdr[1])
                     if data is None:
                         break
-                    if hdr[0] == ord('T') and len(data) == 64:
+                    if hdr[0] == ord('A') and len(data) == 160:
                         with self.lock:
                             ent = self.slaves.get(addr)
                             if ent and ent['sock'] is conn:
+                                ent['ack_v1_64'] = data[0:64]
+                                ent['ack_v2_32'] = data[64:96]
+                                ent['ack_v2_64'] = data[96:160]
+                    elif hdr[0] == ord('T') and len(data) in (32, 64):
+                        with self.lock:
+                            ent = self.slaves.get(addr)
+                            if ent and ent['sock'] is conn:
+                                # Optional legacy v1 slave emulation: strip CH_FLAG_V2_DUAL on SESSION_BEGIN resp
+                                if (addr in self.faults['force_v1_slave'] and len(data) == 64 and
+                                        data[0] == 0xC1 and data[1] == 1 and data[2] == 0x05 and (data[13] & 0x02)):
+                                    mod = bytearray(data)
+                                    mod[13] &= ~0x02
+                                    struct.pack_into('<H', mod, 62, _crc16_ccitt(mod[:62]))
+                                    data = bytes(mod)
                                 ent['tx'] = data
                                 ent['tx_seq'] += 1
             except OSError:
@@ -242,24 +270,63 @@ class VirtualI2CBus:
                             break
                         with self.lock:
                             self.stats['writes'] += 1
+                            if dlen == 32:
+                                self.stats['short_writes'] += 1
+                            elif dlen == 64:
+                                self.stats['long_writes'] += 1
                             req_op = data[2] if len(data) >= 12 and data[0] == 0xC1 else None
+                            if (self.faults['arb_lost_writes'] > 0 and
+                                    (self.faults.get('arb_lost_op') is None or req_op == self.faults.get('arb_lost_op'))):
+                                self.faults['arb_lost_writes'] -= 1
+                                conn.sendall(b'\x04')
+                                continue
+                            if self.faults['partial_writes'] > 0:
+                                self.faults['partial_writes'] -= 1
+                                conn.sendall(b'\x05')
+                                continue
                             bop = self.faults.get('bus_err_op')
                             if self.faults['bus_err_writes'] > 0 and (bop is None or req_op == bop):
                                 self.faults['bus_err_writes'] -= 1
                                 conn.sendall(b'\x03')
                                 continue
-                            ent = self.slaves.get(addr)
+                            deliver_addr = addr
+                            redir = self.faults.get('redirect_addr')
+                            if redir and redir[0] == addr and (redir[2] is None or req_op == redir[2]):
+                                deliver_addr = redir[1]
+                                self.faults['redirect_addr'] = None
+                            if (self.faults['corrupt_writes'] > 0 and len(data) in (32, 64) and
+                                    (self.faults['corrupt_write_op'] is None or req_op == self.faults['corrupt_write_op'])):
+                                self.faults['corrupt_writes'] -= 1
+                                mod = bytearray(data)
+                                mod[-1] ^= 0xFF
+                                data = bytes(mod)
+                            # Emulate legacy v1 slave ignoring CH_FLAG_V2_DUAL on SESSION_BEGIN
+                            if (deliver_addr in self.faults['force_v1_slave'] and len(data) == 64 and
+                                    data[0] == 0xC1 and data[1] == 1 and req_op == 0x05 and (data[13] & 0x02)):
+                                mod = bytearray(data)
+                                mod[13] &= ~0x02
+                                struct.pack_into('<H', mod, 62, _crc16_ccitt(mod[:62]))
+                                data = bytes(mod)
+                            ent = self.slaves.get(deliver_addr)
                             slv_sock = ent['sock'] if ent else None
-                            is_synth = addr in self.synthetic
-                            is_foreign = addr in self.foreign
+                            is_synth = deliver_addr in self.synthetic
+                            is_foreign = deliver_addr in self.foreign
                             if is_foreign and slv_sock is None and not is_synth:
-                                self.foreign_writes.append((addr, data))
+                                self.foreign_writes.append((deliver_addr, data))
                             if slv_sock is not None or is_synth:
                                 if req_op is not None:
                                     sess, seq = struct.unpack_from('<II', data, 4)
-                                    self.op_log.append((addr, req_op, sess, seq))
+                                    self.op_log.append((deliver_addr, req_op, sess, seq))
+                            if ent is not None and len(data) in (32, 64):
+                                # Emulate RP2040 ISR immediately publishing constant RECEIVED frame on Write STOP
+                                if len(data) == 32 and data[1] == 2 and ent['ack_v2_32']:
+                                    ent['tx'] = ent['ack_v2_32']
+                                elif len(data) == 64 and data[1] == 2 and ent['ack_v2_64']:
+                                    ent['tx'] = ent['ack_v2_64']
+                                elif ent['ack_v1_64']:
+                                    ent['tx'] = ent['ack_v1_64']
                             if is_synth and slv_sock is None:
-                                self._synth_handle_write(addr, data)
+                                self._synth_handle_write(deliver_addr, data)
                         if slv_sock is not None:
                             try:
                                 slv_sock.sendall(bytes([ord('X'), len(data)]) + data)
@@ -277,6 +344,10 @@ class VirtualI2CBus:
                         addr, rlen = ah[0], ah[1]
                         with self.lock:
                             self.stats['reads'] += 1
+                            if rlen == 32:
+                                self.stats['short_reads'] += 1
+                            elif rlen == 64:
+                                self.stats['long_reads'] += 1
                             ent = self.slaves.get(addr) or self.synthetic.get(addr)
                             ftx = self.foreign.get(addr) if ent is None else None
                             if ent is None and ftx is None:
@@ -291,24 +362,36 @@ class VirtualI2CBus:
                                 payload = bytearray(ftx[:rlen])
                             else:
                                 st_code = 0
-                                payload = bytearray(ent['tx'][:rlen])
-                                if self.faults['busy_reads'] > 0 and len(payload) == 64:
+                                raw_tx = ent['tx']
+                                if len(raw_tx) < rlen:
+                                    raw_tx = raw_tx + (b'\xFF' * (rlen - len(raw_tx)))
+                                payload = bytearray(raw_tx[:rlen])
+                                # Emulate wired-AND duplicate same-model board at addr (WHO/SESSION_BEGIN identical, PING board_id differs!)
+                                dup_bid = self.faults['wired_and_dup'].get(addr)
+                                if dup_bid and len(payload) == 64 and payload[0] == 0xC1 and payload[2] == 0x01 and payload[3] == 0:
+                                    # Second board drives its own PING response simultaneously -> wired-AND
+                                    other = bytearray(payload)
+                                    other[14:30] = dup_bid[:16]
+                                    struct.pack_into('<H', other, 62, _crc16_ccitt(other[:62]))
+                                    for k in range(64):
+                                        payload[k] &= other[k]
+                                if self.faults['busy_reads'] > 0 and len(payload) in (32, 64):
                                     target_op = self.faults.get('target_op')
                                     if payload[0] == 0xC1 and payload[3] == 0 and (target_op is None or payload[2] == target_op):
                                         self.faults['busy_reads'] -= 1
                                         self.stats['busy_injected'] += 1
                                         payload[3] = 2  # CH_ST_BUSY
                                         payload[12] = 0
-                                        for k in range(14, 62):
+                                        for k in range(14, len(payload) - 2):
                                             payload[k] = 0
-                                        crc = _crc16_ccitt(payload[:62])
-                                        struct.pack_into('<H', payload, 62, crc)
-                                elif self.faults['corrupt_reads'] > 0 and len(payload) == 64:
+                                        crc_in = bytes(payload[:-2]) + (bytes([addr]) if payload[1] == 2 else b'')
+                                        struct.pack_into('<H', payload, len(payload) - 2, _crc16_ccitt(crc_in))
+                                elif self.faults['corrupt_reads'] > 0 and len(payload) in (32, 64):
                                     target_op = self.faults.get('target_op')
                                     if payload[0] == 0xC1 and payload[3] == 0 and (target_op is None or payload[2] == target_op):
                                         self.faults['corrupt_reads'] -= 1
                                         self.stats['corrupted'] += 1
-                                        payload[62] ^= 0xFF  # Corrupt CRC
+                                        payload[-2] ^= 0xFF  # Corrupt CRC
                                 payload = bytes(payload)
                         if st_code == 0:
                             conn.sendall(b'\x00' + payload)
@@ -3409,7 +3492,7 @@ const MODULE = 'Motor'
 const MODULE_ID = 'test.motor'
 const VERSION = '1.0.0'
 const BOARD = 'hana'
-const EXPORTS = { 'speed', 'getDuty', 'stop', 'hang', 'tryScan' }
+const EXPORTS = { 'speed', 'getDuty', 'stop', 'hang', 'tryScan', 'pair', 'tripleNil', 'listVal', 'nothing' }
 
 class MotorDriver
     let _duty = 0
@@ -3440,6 +3523,21 @@ class MotorDriver
     func tryScan()
         return ch.scan()
     end
+
+    func pair(a, b)
+        return a + b, a - b
+    end
+
+    func tripleNil()
+        return 1, nil, 'ok'
+    end
+
+    func listVal()
+        return { 10, 20 }
+    end
+
+    func nothing()
+    end
 end
 """)
         # 3. Dev-mode run (no UF2 needed yet): import chaino (Motor)
@@ -3449,6 +3547,13 @@ import chaino (Chaino, Motor)
 let m = Motor()
 assert(isObj(m, Chaino), "Motor inherits Chaino")
 assert(m.speed(0.5) == 0.5 and m.getDuty() == 0.5)
+let s, d = m.pair(7, 3)
+assert(s == 10 and d == 4, "dev multi-return pair")
+let a, b, c = m.tripleNil()
+assert(a == 1 and b == nil and c == 'ok', "dev multi-return with nil")
+let lv = m.listVal()
+assert(len(lv) == 2 and lv[0] == 10 and lv[1] == 20, "dev single list return")
+m.nothing()
 let ok_dup, _ = pcall(func() Motor() end)
 assert(not ok_dup, "duplicate open must fail")
 assert(m.stop() == 0 and m.getDuty() == 0)
@@ -3489,6 +3594,13 @@ print("DEV_MODULE_OK")
             f.write("""import chaino (Motor)
 let m = Motor()
 assert(m.speed(0.8) == 0.8 and m.getDuty() == 0.8)
+let s, d = m.pair(9, 4)
+assert(s == 13 and d == 5, "embedded master multi-return pair")
+let a, b, c = m.tripleNil()
+assert(a == 1 and b == nil and c == 'ok', "embedded master multi-return nil")
+let lv = m.listVal()
+assert(len(lv) == 2 and lv[0] == 10 and lv[1] == 20, "embedded master list return")
+m.nothing()
 assert(m.stop() == 0)
 print("EMBEDDED_MASTER_OK")
 """)
@@ -3531,6 +3643,13 @@ let other = Motor(0x43)
 assert(localM.speed(0.2) == 0.2)
 assert(other.speed(0.75) == 0.75)
 assert(localM.getDuty() == 0.2 and other.getDuty() == 0.75)
+let rs, rd = other.pair(12, 5)
+assert(rs == 17 and rd == 7, "remote multi-return pair")
+let ra, rb, rc = other.tripleNil()
+assert(ra == 1 and rb == nil and rc == 'ok', "remote multi-return nil")
+let rlv = other.listVal()
+assert(len(rlv) == 2 and rlv[0] == 10 and rlv[1] == 20, "remote list return")
+other.nothing()
 let ok_scan, _ = pcall(func() other.tryScan() end)
 assert(not ok_scan, "slave must reject scan()")
 let ok_hang, _ = pcall(func() other.hang() end)
@@ -3584,6 +3703,223 @@ print("REMOTE_API_FILE_OK")
     print('  OK v0.6 init.sf prelude, unified chaino imports, Custom UF2 & M/S module RPC verified!', flush=True)
 
 
+def test_i2c_protocol_v2_hardening_and_benchmark():
+    """Suite 33: Stages 1, 2, 3 — I2C1 v1/v2 hardening, fault injection, interop, and telemetry benchmark."""
+    print('[33/33] Testing I2C1 v1/v2 hardening (per-node sess, addr-CRC, dup-addr, ARB_LOST, poll_busy STOP, 32B/64B stats) ...', flush=True)
+    import json
+    import chaino_compile
+
+    # 1. Custom RPC protocol v2 fingerprint check (rejects legacy protocol=1)
+    bad_api = {'name': 'M', 'id': 't.m', 'version': '1.0.0', 'protocol': 1, 'methods': [['f', 0]]}
+    bad_api['hash'] = chaino_compile.fingerprint(bad_api)
+    try:
+        chaino_compile.check_api(bad_api)
+        raise AssertionError('check_api must reject legacy protocol=1')
+    except ValueError as exc:
+        check('unsupported module API protocol' in str(exc), f'unexpected error: {exc}')
+
+    # 2. Multi-slave Stage 1 + Stage 3 tests: independent sessions, 1-bit addr glitch rejection,
+    #    corrupt write retry, ARB_LOST classification, duplicate address PING detection
+    bus = VirtualI2CBus()
+    tx_s1 = tx_s2 = None
+    try:
+        with tempfile.TemporaryDirectory(prefix='chaino-i2c-v2-') as td:
+            f1 = os.path.join(td, 's1.flash')
+            f2 = os.path.join(td, 's2.flash')
+            tx_s1 = chaino.SimTransport(flash_path=f1, board='hana', role='slave', addr=0x41,
+                                        i2c_bus=bus.spec, board_id='NODE41AAAAAAAAAA')
+            tx_s2 = chaino.SimTransport(flash_path=f2, board='hana', role='slave', addr=0x42,
+                                        i2c_bus=bus.spec, board_id='NODE42BBBBBBBBBB')
+            check(bus.wait_slave(0x41) and bus.wait_slave(0x42), 'slaves 0x41/0x42 failed to start')
+
+            # 2a. Per-node unique session_id + v2 SHORT 32B + corrupt write retry + 1-bit addr glitch rejection
+            bus.clear_op_log()
+            bus.faults['corrupt_writes'] = 1
+            bus.faults['corrupt_write_op'] = 0x13  # CH_OP_PIN_TOGGLE
+            # Inject 1-bit addr glitch redirecting a PIN_WRITE intended for 0x41 onto 0x42!
+            bus.faults['redirect_addr'] = (0x41, 0x42, 0x12)  # CH_OP_PIN_WRITE
+            code_a = """import chaino (Hana)
+let s1 = Hana(0x41)
+let s2 = Hana(0x42)
+let p1 = s1.Pin(15).setOutput(false)
+let p2 = s2.Pin(15).setOutput(false)
+-- Corrupt write on toggle -> Slave replies BAD_FRAME -> Master retries same seq -> exact toggle once!
+p1.toggle()
+assert(p1.read() == true, "corrupt write toggle must succeed exactly once")
+-- Next PIN_WRITE(15, false) to 0x41 gets redirected to 0x42 (simulating 1-bit address glitch):
+-- 0x42 must REJECT it via v2 addr-CRC (and different session_id); Master retries 0x41 and succeeds,
+-- while p2 on 0x42 stays untouched (false)!
+p2.write(true)
+assert(p2.read() == true, "p2 set HIGH")
+p1.write(false)
+assert(p1.read() == false, "p1 write recovered on retry")
+assert(p2.read() == true, "p2 on 0x42 MUST NOT be modified by redirected 0x41 frame!")
+p1.close()
+p2.close()
+print("ADDR_CRC_AND_RETRY_OK")
+"""
+            stats_v2_path = os.path.join(td, 'stats_v2.json')
+            r = run_inline(code_a, board='hana',
+                           env=dict(os.environ, SOFIA_SIM_I2C_BUS=bus.spec, SOFIA_SIM_I2C_STATS=stats_v2_path))
+            check(r.returncode == 0 and 'ADDR_CRC_AND_RETRY_OK' in r.stdout,
+                  f'Stage 1/3 addr-CRC & retry failed:\nOUT:{r.stdout}\nERR:{r.stderr}')
+            # Verify 0x41 and 0x42 got distinct session_ids!
+            ops = bus.get_op_log()
+            s41 = {sess for (a, op, sess, _) in ops if a == 0x41 and op == 0x05}
+            s42 = {sess for (a, op, sess, _) in ops if a == 0x42 and op == 0x05}
+            check(len(s41) == 1 and len(s42) == 1 and s41 != s42,
+                  f'Nodes must have distinct session IDs: s41={s41}, s42={s42}')
+            check(bus.stats['short_writes'] >= 10 and bus.stats['short_reads'] >= 10,
+                  f'Expected v2 32B SHORT frames on bus, got stats={bus.stats}')
+
+            # 2b. Duplicate I2C address on identical boards (WHO/SESSION_BEGIN identical, PING wired-AND fails)
+            bus.faults['wired_and_dup'][0x41] = b'DUPLICATE9999999'
+            try:
+                r_dup = run_inline("""import chaino (Hana)
+let ok, err = pcall(func() let s = Hana(0x41) end)
+assert(not ok, "duplicate address must fail")
+assert(err:contains("duplicate I2C address"), 'expected duplicate address msg: {err}')
+print("DUP_ADDR_DETECTED")
+""", board='hana', env=dict(os.environ, SOFIA_SIM_I2C_BUS=bus.spec))
+                check(r_dup.returncode == 0 and 'DUP_ADDR_DETECTED' in r_dup.stdout,
+                      f'Duplicate address detection failed:\nOUT:{r_dup.stdout}\nERR:{r_dup.stderr}')
+            finally:
+                bus.faults['wired_and_dup'].pop(0x41, None)
+
+            # 2c. Bus collision / dual Master (ARB_LOST) classification
+            bus.faults['arb_lost_writes'] = 1
+            bus.faults['arb_lost_op'] = 0x05  # CH_OP_SESSION_BEGIN (not consumed by boot cleanup)
+            try:
+                r_arb = run_inline("""import chaino (Hana)
+let ok, err = pcall(func() let _s = Hana(0x41) end)
+assert(not ok and err:contains("ARB_LOST"), 'expected ARB_LOST diagnostic: {err}')
+print("ARB_LOST_OK")
+""", board='hana', env=dict(os.environ, SOFIA_SIM_I2C_BUS=bus.spec))
+                check(r_arb.returncode == 0 and 'ARB_LOST_OK' in r_arb.stdout,
+                      f'ARB_LOST detection failed:\nOUT:{r_arb.stdout}\nERR:{r_arb.stderr}')
+            finally:
+                bus.faults['arb_lost_writes'] = 0
+                bus.faults['arb_lost_op'] = None
+
+            # 2d. Stage 2 & 3 Benchmark + Interop: compare v1 (FORCE_V1) vs v2 (32B SHORT) wire bytes
+            bench_code = """import chaino (Hana)
+let s = Hana(0x41)
+let p = s.Pin(15).setOutput(false)
+for i = 1, 20 do
+    p.write(true)
+    assert(p.read() == true)
+    p.write(false)
+    assert(p.read() == false)
+end
+p.close()
+print("BENCH_OK")
+"""
+            st_v1_f = os.path.join(td, 'bench_v1.json')
+            st_v2_f = os.path.join(td, 'bench_v2.json')
+            st_leg_f = os.path.join(td, 'bench_legacy.json')
+
+            r_v1 = run_inline(bench_code, board='hana',
+                              env=dict(os.environ, SOFIA_SIM_I2C_BUS=bus.spec,
+                                       SOFIA_SIM_FORCE_V1='1', SOFIA_SIM_I2C_STATS=st_v1_f))
+            check(r_v1.returncode == 0 and 'BENCH_OK' in r_v1.stdout, f'v1 Master -> v2 Slave failed: {r_v1.stderr}')
+            st_v1 = json.loads(open(st_v1_f, encoding='utf8').read())
+            check(st_v1['v2_short_rpcs'] == 0 and st_v1['v1_rpcs'] >= 80, f'Expected pure v1 RPCs: {st_v1}')
+
+            r_v2 = run_inline(bench_code, board='hana',
+                              env=dict(os.environ, SOFIA_SIM_I2C_BUS=bus.spec, SOFIA_SIM_I2C_STATS=st_v2_f))
+            check(r_v2.returncode == 0 and 'BENCH_OK' in r_v2.stdout, f'v2 Master -> v2 Slave failed: {r_v2.stderr}')
+            st_v2 = json.loads(open(st_v2_f, encoding='utf8').read())
+            check(st_v2['v2_short_rpcs'] >= 80, f'Expected >=80 v2 SHORT RPCs: {st_v2}')
+            v1_bytes = st_v1['bytes_tx'] + st_v1['bytes_rx']
+            v2_bytes = st_v2['bytes_tx'] + st_v2['bytes_rx']
+            savings_pct = (1.0 - (v2_bytes / max(1, v1_bytes))) * 100.0
+            check(savings_pct > 40.0, f'Expected >40% wire-byte reduction in v2, got {savings_pct:.1f}% (v1={v1_bytes}, v2={v2_bytes})')
+
+            # v2 Master -> Legacy v1 Slave (strips CH_FLAG_V2_DUAL) automatic fallback
+            bus.faults['force_v1_slave'].add(0x41)
+            try:
+                r_leg = run_inline(bench_code, board='hana',
+                                   env=dict(os.environ, SOFIA_SIM_I2C_BUS=bus.spec, SOFIA_SIM_I2C_STATS=st_leg_f))
+                check(r_leg.returncode == 0 and 'BENCH_OK' in r_leg.stdout, f'v2 Master -> legacy v1 Slave failed: {r_leg.stderr}')
+                st_leg = json.loads(open(st_leg_f, encoding='utf8').read())
+                check(st_leg['v2_short_rpcs'] == 0 and st_leg['v1_rpcs'] >= 80, f'Legacy fallback failed: {st_leg}')
+            finally:
+                bus.faults['force_v1_slave'].discard(0x41)
+
+            print(f'  OK I2C1 v1 vs v2 telemetry: v1={v1_bytes}B, v2={v2_bytes}B (-{savings_pct:.1f}% wire bytes), '
+                  f'v2_short={st_v2["v2_short_rpcs"]}, first_read_ok={st_v2["first_read_ok"]}/{st_v2["rpc_ok"]}', flush=True)
+    finally:
+        if tx_s1: tx_s1.close()
+        if tx_s2: tx_s2.close()
+        bus.close()
+
+    # 3. STOP during long MODULE_CALL: poll_busy 1-slot pending buffer cancels Slave VM and completes SESSION_END cleanly!
+    import chaino_image
+    bus3 = VirtualI2CBus()
+    tx_ms = tx_mm = None
+    try:
+        with tempfile.TemporaryDirectory(prefix='chaino-busy-stop-') as td:
+            mod_dir = os.path.join(td, 'slowmod')
+            os.makedirs(mod_dir)
+            init_sf = os.path.join(mod_dir, 'init.sf')
+            with open(init_sf, 'w', encoding='utf8') as f:
+                f.write("""import chaino as ch
+const HOST    = 'chaino'
+const MODULE  = 'SlowMod'
+const BOARD   = 'hana'
+const EXPORTS = { 'slow' }
+class SlowModDriver
+    func init() end
+    func slow()
+        sleep(180)
+        return 1
+    end
+end
+""")
+            r_bld = run_cli('--build-module', init_sf)
+            check(r_bld.returncode == 0, f'SlowMod build failed: {r_bld.stderr}')
+            uf2_path = os.path.join(mod_dir, 'build', 'chaino-slowmod.uf2')
+            api_path = os.path.join(mod_dir, 'build', 'slowmod.api')
+            slv_flash = os.path.join(td, 'slv.flash')
+            with open(slv_flash, 'wb') as f:
+                f.write(chaino_image.simulator_flash(open(uf2_path, 'rb').read()))
+            tx_ms = chaino.SimTransport(flash_path=slv_flash, board='hana', role='slave', addr=0x43, i2c_bus=bus3.spec)
+            check(bus3.wait_slave(0x43), 'SlowMod slave did not start')
+
+            app_sf = os.path.join(td, 'app.sf')
+            with open(app_sf, 'w', encoding='utf8') as f:
+                f.write("""import chaino (SlowMod)
+let m = SlowMod(0x43)
+print("CALLING_SLOW")
+m.slow()
+""")
+            tx_mm = chaino.SimTransport(flash_path=os.path.join(td, 'm.flash'), board='hana', role='master', i2c_bus=bus3.spec)
+            cl = chaino.ChainoClient(tx_mm)
+            hl = cl.get_hostlist()
+            dev_api = open(api_path, encoding='utf8').read()
+            sfc = chaino.compile_sf(app_sf, hl, device_api=dev_api)
+            slot = cl.upload_sfc(sfc, sfc_ver=chaino.parse_sfc_header(sfc)[0])
+            ev = {'sent': False}
+            errs = []
+            def on_out(t, _):
+                if 'CALLING_SLOW' in t and not ev['sent']:
+                    ev['sent'] = True
+                    time.sleep(0.03)  # let Master enter MODULE_CALL (Slave inside sleep(180))
+                    cl.stop()
+            cl.stdout_cb = on_out
+            cl.error_cb = lambda kind, msg: errs.append((kind, msg))
+            cl.run_slot(slot)
+            cl.monitor_until_idle(stop_on_sigint=False)
+            check(ev['sent'], 'SlowMod app never reached CALLING_SLOW')
+            cleanup_warns = [m for (k, m) in errs if k == 'REMOTE_CLEANUP_FAILED']
+            check(not cleanup_warns, f'SESSION_END during busy MODULE_CALL failed cleanup: {errs}')
+            print('  OK poll_busy pending SESSION_END cancelled active Slave MODULE_CALL with 0 cleanup warnings!', flush=True)
+    finally:
+        if tx_mm: tx_mm.close()
+        if tx_ms: tx_ms.close()
+        bus3.close()
+
+
 def main():
     if not os.path.isfile(SIM_PICO) or not os.path.isfile(SIM_HANA):
         print('Building PC simulators first...', flush=True)
@@ -3622,7 +3958,8 @@ def main():
     test_heartbeat_expiry()
     test_v05_hardening_followup()
     test_chaino_v06_system_and_custom_modules()
-    print('\nALL 32 CHAINO TEST SUITES PASSED!', flush=True)
+    test_i2c_protocol_v2_hardening_and_benchmark()
+    print('\nALL 33 CHAINO TEST SUITES PASSED!', flush=True)
 
 
 if __name__ == '__main__':

@@ -2,6 +2,10 @@
 static sf_State *service_vm;
 int rp_is_slave(void) { return g_board_role == CH_ROLE_SLAVE; }
 
+void rp_module_request_stop(void) {
+    if (service_vm) sf_request_stop(service_vm);
+}
+
 void chaino_module_reset(void) {
     if (!service_vm) return;
     sf_State *S = service_vm;
@@ -80,7 +84,10 @@ int chaino_module_request(const ch_Frame *req, ch_Frame *resp, char *err, size_t
     }
     sf_settop(S, 0);
     sample_usage(S);
-    if (stopped || sf_isoom(S)) chaino_slave_reset_session();
-    else if ((fresh && result) || op == 255) chaino_module_reset();
+    if (stopped || sf_isoom(S)) {
+        chaino_slave_reset_session();
+        return -2; /* Tell chaino_proto.c that entire Slave session was reset */
+    }
+    if ((fresh && result) || op == 255) chaino_module_reset();
     return result;
 }

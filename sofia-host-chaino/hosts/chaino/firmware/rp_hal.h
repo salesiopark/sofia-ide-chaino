@@ -88,7 +88,7 @@
 /* Chaino I2C1 bus pins & defaults */
 #define CH_I2C_SDA_PIN       2u
 #define CH_I2C_SCL_PIN       3u
-#define CH_I2C_DEFAULT_HZ    100000u
+#define CH_I2C_DEFAULT_HZ    400000u
 #define CH_I2C_ADDR_MIN      0x08u
 #define CH_I2C_ADDR_MAX      0x77u
 #define CH_I2C_ADDR_DEFAULT  0x40u
@@ -140,6 +140,8 @@ uint64_t rp_hal_micros(void);
 void rp_hal_sleep_ms_step(uint32_t ms);
 void rp_hal_sleep_us_step(uint32_t us);
 void rp_hal_delay_ms_raw(uint32_t ms); /* waits real ms ignoring stop flag (used by cleanup RPC) */
+void rp_hal_delay_us_raw(uint32_t us); /* waits real us ignoring stop flag (used by cleanup RPC) */
+uint32_t rp_hal_rand32(void);          /* hardware ROSC / OS entropy 32-bit random */
 int rp_hal_stop_requested(void);
 void rp_hal_begin_exit_hooks(void *vm_state, uint32_t budget_ms);
 void rp_hal_end_exit_hooks(void);
@@ -193,10 +195,12 @@ void rp_hal_neopixel_send(int sm, uint8_t bpp, const uint32_t *words, uint16_t c
 void rp_hal_neopixel_close(uint32_t pin, int sm, uint64_t *last_end_us);
 
 /* Chaino I2C1 bus HAL (Master & Slave) */
-#define CH_I2C_OK          0
-#define CH_I2C_ERR_NACK   -1
-#define CH_I2C_ERR_TIMEOUT -2
-#define CH_I2C_ERR_BUS    -3
+#define CH_I2C_OK            0
+#define CH_I2C_ERR_NACK     -1 /* 7-bit address NACK (node absent; zero bytes written) */
+#define CH_I2C_ERR_TIMEOUT  -2
+#define CH_I2C_ERR_BUS      -3 /* bus stuck or hardware abort */
+#define CH_I2C_ERR_ARB_LOST -4 /* arbitration lost (bus collision / dual Master) */
+#define CH_I2C_ERR_PARTIAL  -5 /* mid-frame data NACK / partial transfer */
 
 int rp_hal_i2c_master_init(uint32_t baud_hz);
 void rp_hal_i2c_master_deinit(void);
@@ -204,12 +208,19 @@ int rp_hal_i2c_master_write(uint8_t addr, const uint8_t *data, size_t len, uint3
 int rp_hal_i2c_master_read(uint8_t addr, uint8_t *out, size_t len, uint32_t timeout_us);
 int rp_hal_i2c_master_recover(void); /* 9-clock open-drain SCL recovery + STOP + re-init */
 
-/* I2C1 slave mailbox (ISR copies RX frame and feeds TX snapshot; Core 0 runs handler) */
+/* I2C1 slave mailbox (ISR copies RX frame [32 or 64B] and feeds TX snapshot; Core 0 runs handler) */
 int rp_hal_i2c_slave_init(uint8_t addr, uint32_t baud_hz);
 void rp_hal_i2c_slave_deinit(void);
 int rp_hal_i2c_slave_has_rx(void); /* non-consuming check so OLED SPI yields to I2C */
-int rp_hal_i2c_slave_poll_rx(uint8_t out_frame[64]); /* returns 1 if a complete 64B request arrived */
-void rp_hal_i2c_slave_set_tx(const uint8_t frame[64]); /* atomically updates TX response snapshot */
+/* Returns frame length (32 or 64) if a complete frame arrived, 0 if none, -1 if invalid length */
+int rp_hal_i2c_slave_poll_rx(uint8_t out_frame[64]);
+/* Atomically updates TX response snapshot (len = 32 or 64).
+   When require_idle != 0, skips update if a newer RX frame is already pending. */
+void rp_hal_i2c_slave_set_tx(const uint8_t *frame, size_t len, int require_idle);
+/* Registers pre-encoded constant RECEIVED frames published directly by ISR on RX completion */
+void rp_hal_i2c_slave_set_rx_acks(const uint8_t v1_64[64],
+                                  const uint8_t v2_32[32],
+                                  const uint8_t v2_64[64]);
 
 /* Local 1.3" SPI OLED hardware HAL (implemented in rp_hal_pico.c / sim_rp2040.c) */
 int  rp_hal_oled_hw_init(void);

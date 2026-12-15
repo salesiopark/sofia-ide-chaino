@@ -39,6 +39,7 @@
 #include "rp_host.h"
 #include "rp_proto.h"
 #include "rp_seed.h"
+#include <time.h>
 
 #define RP_FW_VERSION       CH_FW_VERSION "-sim"
 #define RP_MAX_LOADABLE_SFC (80u * 1024u)
@@ -322,6 +323,37 @@ void rp_hal_delay_ms_raw(uint32_t ms) {
             plat_sleep_ms(0);
     }
     sim_tone_check_timers();
+}
+
+void rp_hal_delay_us_raw(uint32_t us) {
+    uint64_t end = plat_micros() + (uint64_t)us;
+    while (plat_micros() < end) {
+        sim_tone_check_timers();
+        uint64_t rem = end - plat_micros();
+        if (rem > 2000u)
+            plat_sleep_ms(1);
+        else
+            plat_sleep_ms(0);
+    }
+    sim_tone_check_timers();
+}
+
+uint32_t rp_hal_rand32(void) {
+    static uint32_t s = 0u;
+    if (s == 0u) {
+        uint64_t t = plat_micros();
+#ifdef _WIN32
+        uint32_t pid = (uint32_t)GetCurrentProcessId();
+#else
+        uint32_t pid = (uint32_t)getpid();
+#endif
+        s = (uint32_t)(t ^ (t >> 32)) ^ (pid * 0x9E3779B9u) ^ (uint32_t)time(NULL);
+        if (s == 0u) s = 0xA5A5F00Du;
+    }
+    s ^= s << 13;
+    s ^= s >> 17;
+    s ^= s << 5;
+    return s;
 }
 
 void rp_hal_led(int on) { g_led_state = on ? 1 : 0; }
@@ -710,6 +742,8 @@ static int map_bus_status(uint8_t st) {
     if (st == 0u) return CH_I2C_OK;
     if (st == 1u) return CH_I2C_ERR_NACK;
     if (st == 2u) return CH_I2C_ERR_TIMEOUT;
+    if (st == 4u) return CH_I2C_ERR_ARB_LOST;
+    if (st == 5u) return CH_I2C_ERR_PARTIAL;
     return CH_I2C_ERR_BUS;
 }
 
@@ -881,19 +915,41 @@ int rp_hal_i2c_slave_poll_rx(uint8_t out_frame[64]) {
         return 0;
     }
     i2c_unlock();
-    if (hdr[0] == 'X' && len == 64u) {
-        memcpy(out_frame, tmp, 64u);
-        return 1;
+    if (hdr[0] == 'X') {
+        if (len == 32u || len == 64u) {
+            memcpy(out_frame, tmp, len);
+            return (int)len;
+        }
+        return -1; /* invalid frame length */
     }
     return 0;
 }
 
-void rp_hal_i2c_slave_set_tx(const uint8_t frame[64]) {
+void rp_hal_i2c_slave_set_tx(const uint8_t *frame, size_t len, int require_idle) {
+    (void)require_idle;
+    if (len != 32u && len != 64u) len = 64u;
     i2c_lock();
     if (g_i2c_sock != SIM_INVALID_SOCK) {
-        uint8_t hdr[2] = { 'T', 64u };
+        uint8_t hdr[2] = { 'T', (uint8_t)len };
         if (sock_send_all(g_i2c_sock, hdr, 2) != 0 ||
-            sock_send_all(g_i2c_sock, frame, 64u) != 0) {
+            sock_send_all(g_i2c_sock, frame, len) != 0) {
+            sim_sock_close(g_i2c_sock);
+            g_i2c_sock = SIM_INVALID_SOCK;
+        }
+    }
+    i2c_unlock();
+}
+
+void rp_hal_i2c_slave_set_rx_acks(const uint8_t v1_64[64],
+                                  const uint8_t v2_32[32],
+                                  const uint8_t v2_64[64]) {
+    i2c_lock();
+    if (g_i2c_sock != SIM_INVALID_SOCK) {
+        uint8_t hdr[2] = { 'A', 160u };
+        if (sock_send_all(g_i2c_sock, hdr, 2) != 0 ||
+            sock_send_all(g_i2c_sock, v1_64, 64u) != 0 ||
+            sock_send_all(g_i2c_sock, v2_32, 32u) != 0 ||
+            sock_send_all(g_i2c_sock, v2_64, 64u) != 0) {
             sim_sock_close(g_i2c_sock);
             g_i2c_sock = SIM_INVALID_SOCK;
         }
@@ -1616,6 +1672,9 @@ int main(int argc, char **argv) {
             g_board_state = RP_STATE_SAFE;
         chaino_oled_boot_init(g_chain_addr, 0);
         chaino_master_init(CH_I2C_DEFAULT_HZ);
+        const char *force_v1 = getenv("SOFIA_SIM_FORCE_V1");
+        if (force_v1 && force_v1[0] && strcmp(force_v1, "0") != 0)
+            chaino_master_set_node_v2(0u, 0);
         chaino_master_cleanup_all_slaves();
     }
 
@@ -1625,7 +1684,28 @@ int main(int argc, char **argv) {
             fprintf(stderr, "sim_chaino: no valid autorun slot in flash\n");
             return 2;
         }
-        return run_slot(&slot);
+        int s_rc = run_slot(&slot);
+        const char *sp = getenv("SOFIA_SIM_I2C_STATS");
+        if (sp && sp[0] && g_board_role != CH_ROLE_SLAVE) {
+            ch_I2cStats st;
+            chaino_master_get_stats(&st);
+            FILE *sf = fopen(sp, "w");
+            if (sf) {
+                fprintf(sf, "{\"rpc_ok\":%u,\"rpc_err\":%u,\"writes\":%u,\"reads\":%u,"
+                            "\"first_read_ok\":%u,\"received_polls\":%u,\"busy_polls\":%u,"
+                            "\"crc_retries\":%u,\"retransmits\":%u,\"bus_recovers\":%u,"
+                            "\"v2_short_rpcs\":%u,\"v2_long_rpcs\":%u,\"v1_rpcs\":%u,"
+                            "\"bytes_tx\":%llu,\"bytes_rx\":%llu,\"total_us\":%llu,\"max_us\":%u}\n",
+                        st.rpc_ok, st.rpc_err, st.writes, st.reads,
+                        st.first_read_ok, st.received_polls, st.busy_polls,
+                        st.crc_retries, st.retransmits, st.bus_recovers,
+                        st.v2_short_rpcs, st.v2_long_rpcs, st.v1_rpcs,
+                        (unsigned long long)st.bytes_tx, (unsigned long long)st.bytes_rx,
+                        (unsigned long long)st.total_us, st.max_us);
+                fclose(sf);
+            }
+        }
+        return s_rc;
     }
 
     {
@@ -1654,6 +1734,28 @@ int main(int argc, char **argv) {
 #else
         pthread_join(th, NULL);
 #endif
+    }
+    {
+        const char *sp = getenv("SOFIA_SIM_I2C_STATS");
+        if (sp && sp[0] && g_board_role != CH_ROLE_SLAVE) {
+            ch_I2cStats st;
+            chaino_master_get_stats(&st);
+            FILE *sf = fopen(sp, "w");
+            if (sf) {
+                fprintf(sf, "{\"rpc_ok\":%u,\"rpc_err\":%u,\"writes\":%u,\"reads\":%u,"
+                            "\"first_read_ok\":%u,\"received_polls\":%u,\"busy_polls\":%u,"
+                            "\"crc_retries\":%u,\"retransmits\":%u,\"bus_recovers\":%u,"
+                            "\"v2_short_rpcs\":%u,\"v2_long_rpcs\":%u,\"v1_rpcs\":%u,"
+                            "\"bytes_tx\":%llu,\"bytes_rx\":%llu,\"total_us\":%llu,\"max_us\":%u}\n",
+                        st.rpc_ok, st.rpc_err, st.writes, st.reads,
+                        st.first_read_ok, st.received_polls, st.busy_polls,
+                        st.crc_retries, st.retransmits, st.bus_recovers,
+                        st.v2_short_rpcs, st.v2_long_rpcs, st.v1_rpcs,
+                        (unsigned long long)st.bytes_tx, (unsigned long long)st.bytes_rx,
+                        (unsigned long long)st.total_us, st.max_us);
+                fclose(sf);
+            }
+        }
     }
     return 0;
 }

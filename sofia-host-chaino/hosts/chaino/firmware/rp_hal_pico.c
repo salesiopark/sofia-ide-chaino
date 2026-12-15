@@ -98,6 +98,15 @@ void rp_hal_delay_ms_raw(uint32_t ms) {
         sleep_ms(ms);
 }
 
+void rp_hal_delay_us_raw(uint32_t us) {
+    if (us > 0u)
+        sleep_us(us);
+}
+
+uint32_t rp_hal_rand32(void) {
+    return get_rand_32();
+}
+
 static volatile uint8_t g_exit_active = 0;
 static volatile uint8_t g_exit_timed_out = 0;
 static uint64_t g_exit_deadline_us;
@@ -627,22 +636,99 @@ void rp_hal_i2c_master_deinit(void) {
     }
 }
 
-int rp_hal_i2c_master_write(uint8_t addr, const uint8_t *data, size_t len, uint32_t timeout_us) {
-    if (g_i2c_mode != 1) return CH_I2C_ERR_BUS;
-    int rc = i2c_write_timeout_us(i2c1, addr, data, len, false, timeout_us);
-    if (rc == (int)len) return CH_I2C_OK;
-    if (rc == PICO_ERROR_TIMEOUT) return CH_I2C_ERR_TIMEOUT;
-    if (rc == PICO_ERROR_GENERIC) return CH_I2C_ERR_NACK;
+static int map_tx_abrt_err(uint32_t src) {
+    if (src & I2C_IC_TX_ABRT_SOURCE_ARB_LOST_BITS) return CH_I2C_ERR_ARB_LOST;
+    if (src & I2C_IC_TX_ABRT_SOURCE_ABRT_7B_ADDR_NOACK_BITS) return CH_I2C_ERR_NACK;
+    if (src & I2C_IC_TX_ABRT_SOURCE_ABRT_TXDATA_NOACK_BITS) return CH_I2C_ERR_PARTIAL;
     return CH_I2C_ERR_BUS;
 }
 
+int rp_hal_i2c_master_write(uint8_t addr, const uint8_t *data, size_t len, uint32_t timeout_us) {
+    if (g_i2c_mode != 1 || len == 0u) return CH_I2C_ERR_BUS;
+    i2c_hw_t *hw = i2c_get_hw(i2c1);
+    uint64_t deadline = time_us_64() + (uint64_t)timeout_us;
+
+    hw->enable = 0;
+    hw->tar = addr;
+    hw->enable = 1;
+    (void)hw->clr_tx_abrt;
+    (void)hw->clr_stop_det;
+
+    for (size_t i = 0; i < len; i++) {
+        uint32_t cmd = (uint32_t)data[i];
+        if (i + 1u == len) cmd |= I2C_IC_DATA_CMD_STOP_BITS;
+        while (hw->txflr >= 16u) {
+            if (hw->raw_intr_stat & I2C_IC_RAW_INTR_STAT_TX_ABRT_BITS) {
+                uint32_t src = hw->tx_abrt_source;
+                (void)hw->clr_tx_abrt;
+                return map_tx_abrt_err(src);
+            }
+            if (time_us_64() >= deadline) return CH_I2C_ERR_TIMEOUT;
+            tight_loop_contents();
+        }
+        hw->data_cmd = cmd;
+    }
+
+    /* Wait for STOP_DET (or TX_ABRT) so the final byte ACK/NACK is definitely observed */
+    while (1) {
+        uint32_t raw = hw->raw_intr_stat;
+        if (raw & I2C_IC_RAW_INTR_STAT_TX_ABRT_BITS) {
+            uint32_t src = hw->tx_abrt_source;
+            (void)hw->clr_tx_abrt;
+            (void)hw->clr_stop_det;
+            return map_tx_abrt_err(src);
+        }
+        if (raw & I2C_IC_RAW_INTR_STAT_STOP_DET_BITS) {
+            (void)hw->clr_stop_det;
+            /* Final abort check in case abort raced with STOP */
+            if (hw->raw_intr_stat & I2C_IC_RAW_INTR_STAT_TX_ABRT_BITS) {
+                uint32_t src = hw->tx_abrt_source;
+                (void)hw->clr_tx_abrt;
+                return map_tx_abrt_err(src);
+            }
+            return CH_I2C_OK;
+        }
+        if (time_us_64() >= deadline) return CH_I2C_ERR_TIMEOUT;
+        tight_loop_contents();
+    }
+}
+
 int rp_hal_i2c_master_read(uint8_t addr, uint8_t *out, size_t len, uint32_t timeout_us) {
-    if (g_i2c_mode != 1) return CH_I2C_ERR_BUS;
-    int rc = i2c_read_timeout_us(i2c1, addr, out, len, false, timeout_us);
-    if (rc == (int)len) return CH_I2C_OK;
-    if (rc == PICO_ERROR_TIMEOUT) return CH_I2C_ERR_TIMEOUT;
-    if (rc == PICO_ERROR_GENERIC) return CH_I2C_ERR_NACK;
-    return CH_I2C_ERR_BUS;
+    if (g_i2c_mode != 1 || len == 0u) return CH_I2C_ERR_BUS;
+    i2c_hw_t *hw = i2c_get_hw(i2c1);
+    uint64_t deadline = time_us_64() + (uint64_t)timeout_us;
+
+    hw->enable = 0;
+    hw->tar = addr;
+    hw->enable = 1;
+    (void)hw->clr_tx_abrt;
+    (void)hw->clr_stop_det;
+    while (hw->rxflr > 0u) (void)hw->data_cmd;
+
+    size_t issued = 0u;
+    size_t recvd = 0u;
+    while (recvd < len) {
+        /* Keep at most 12 reads in-flight so RX FIFO (16) never overflows */
+        while (issued < len && (issued - recvd) < 12u && hw->txflr < 16u) {
+            uint32_t cmd = I2C_IC_DATA_CMD_CMD_BITS;
+            if (issued + 1u == len) cmd |= I2C_IC_DATA_CMD_STOP_BITS;
+            hw->data_cmd = cmd;
+            issued++;
+        }
+        while (hw->rxflr > 0u && recvd < len) {
+            out[recvd++] = (uint8_t)(hw->data_cmd & 0xFFu);
+        }
+        if (hw->raw_intr_stat & I2C_IC_RAW_INTR_STAT_TX_ABRT_BITS) {
+            uint32_t src = hw->tx_abrt_source;
+            (void)hw->clr_tx_abrt;
+            (void)hw->clr_stop_det;
+            return map_tx_abrt_err(src);
+        }
+        if (recvd < len && time_us_64() >= deadline) return CH_I2C_ERR_TIMEOUT;
+        if (recvd < len) tight_loop_contents();
+    }
+    (void)hw->clr_stop_det;
+    return CH_I2C_OK;
 }
 
 int rp_hal_i2c_master_recover(void) {
@@ -687,71 +773,133 @@ int rp_hal_i2c_master_recover(void) {
     return ok ? CH_I2C_OK : CH_I2C_ERR_BUS;
 }
 
-/* Raw I2C1 slave IRQ mailbox (avoids SDK pico_i2c_slave FINISH-before-RX_FULL ordering) */
+/* Raw I2C1 slave IRQ mailbox:
+   - Exact transaction-length validation (32B or 64B only; rejects 63B / 65B+ as invalid)
+   - Zero-cost ISR RECEIVED constant frame publish upon RX completion
+   - Strict IRQ order: TX_ABRT -> RX_FULL -> STOP/RESTART -> RD_REQ (up to 8B TX FIFO bulk fill) */
 static uint8_t g_slv_rx_cur[64];
 static uint8_t g_slv_rx_pos = 0;
+static uint8_t g_slv_rx_active = 0;
+static uint8_t g_slv_rx_overflow = 0;
 static uint8_t g_slv_rx_ready[64];
+static volatile int8_t  g_slv_rx_ready_len = 0; /* 32, 64, or -1 (invalid length) */
 static volatile uint8_t g_slv_rx_flag = 0;
 
 static uint8_t g_slv_tx_bufs[2][64];
+static uint8_t g_slv_tx_lens[2] = { 64u, 64u };
 static volatile uint8_t g_slv_tx_active = 0;
 static uint8_t g_slv_tx_snap[64];
+static uint8_t g_slv_tx_snap_len = 64u;
 static uint8_t g_slv_tx_pos = 0;
 static uint8_t g_slv_tx_in_prog = 0;
+
+static uint8_t g_slv_ack_v1_64[64];
+static uint8_t g_slv_ack_v2_32[32];
+static uint8_t g_slv_ack_v2_64[64];
+static uint8_t g_slv_acks_ready = 0;
+
+static void slv_isr_publish_tx_const(const uint8_t *src, uint8_t len) {
+    uint8_t next = (uint8_t)(1u - g_slv_tx_active);
+    memcpy(g_slv_tx_bufs[next], src, len);
+    g_slv_tx_lens[next] = len;
+    __dmb();
+    g_slv_tx_active = next;
+}
+
+static void slv_isr_finalize_rx(void) {
+    if (!g_slv_rx_active) return;
+    if (!g_slv_rx_overflow && (g_slv_rx_pos == 32u || g_slv_rx_pos == 64u)) {
+        uint8_t len = g_slv_rx_pos;
+        memcpy(g_slv_rx_ready, g_slv_rx_cur, len);
+        g_slv_rx_ready_len = (int8_t)len;
+        __dmb();
+        g_slv_rx_flag = 1u;
+        if (g_slv_acks_ready) {
+            if (len == 32u && g_slv_rx_cur[1] == 2u) {
+                slv_isr_publish_tx_const(g_slv_ack_v2_32, 32u);
+            } else if (len == 64u && g_slv_rx_cur[1] == 2u) {
+                slv_isr_publish_tx_const(g_slv_ack_v2_64, 64u);
+            } else {
+                slv_isr_publish_tx_const(g_slv_ack_v1_64, 64u);
+            }
+        }
+    } else {
+        g_slv_rx_ready_len = -1;
+        __dmb();
+        g_slv_rx_flag = 1u;
+    }
+    g_slv_rx_pos = 0;
+    g_slv_rx_active = 0;
+    g_slv_rx_overflow = 0;
+}
 
 static void i2c1_slave_irq_handler(void) {
     i2c_hw_t *hw = i2c_get_hw(i2c1);
     uint32_t stat = hw->intr_stat;
 
-    /* 1. Drain RX FIFO first using FIRST_DATA_BYTE boundary */
-    if (stat & I2C_IC_INTR_STAT_R_RX_FULL_BITS) {
-        while (hw->rxflr > 0u) {
-            uint32_t cmd = hw->data_cmd;
-            if (cmd & I2C_IC_DATA_CMD_FIRST_DATA_BYTE_BITS) {
-                g_slv_rx_pos = 0;
-            }
-            if (g_slv_rx_pos < 64u) {
-                g_slv_rx_cur[g_slv_rx_pos++] = (uint8_t)(cmd & 0xFFu);
-                if (g_slv_rx_pos == 64u) {
-                    memcpy(g_slv_rx_ready, g_slv_rx_cur, 64u);
-                    __dmb();
-                    g_slv_rx_flag = 1u;
-                    g_slv_rx_pos = 0;
-                }
-            }
-        }
-    }
-
-    /* 2. Feed TX snapshot byte on RD_REQ */
-    if (stat & I2C_IC_INTR_STAT_R_RD_REQ_BITS) {
-        if (!g_slv_tx_in_prog) {
-            uint8_t idx = g_slv_tx_active;
-            __dmb();
-            memcpy(g_slv_tx_snap, g_slv_tx_bufs[idx], 64u);
-            g_slv_tx_pos = 0;
-            g_slv_tx_in_prog = 1;
-        }
-        uint8_t b = (g_slv_tx_pos < 64u) ? g_slv_tx_snap[g_slv_tx_pos++] : 0xFFu;
-        hw->data_cmd = b;
-        (void)hw->clr_rd_req;
-    }
-
-    /* 3. Reset TX read cursor on STOP / RESTART / TX_ABRT */
+    /* 1. Clear TX_ABRT FIRST before refilling TX FIFO (RP2040 Datasheet §4.3.10.1.3) */
     if (stat & I2C_IC_INTR_STAT_R_TX_ABRT_BITS) {
         (void)hw->clr_tx_abrt;
         g_slv_tx_in_prog = 0;
         g_slv_tx_pos = 0;
     }
+
+    /* 2. Drain RX FIFO using FIRST_DATA_BYTE transaction boundaries */
+    if ((stat & I2C_IC_INTR_STAT_R_RX_FULL_BITS) || hw->rxflr > 0u) {
+        while (hw->rxflr > 0u) {
+            uint32_t cmd = hw->data_cmd;
+            if (cmd & I2C_IC_DATA_CMD_FIRST_DATA_BYTE_BITS) {
+                if (g_slv_rx_active) slv_isr_finalize_rx();
+                g_slv_rx_pos = 0;
+                g_slv_rx_overflow = 0;
+                g_slv_rx_active = 1u;
+            } else if (!g_slv_rx_active) {
+                g_slv_rx_active = 1u;
+            }
+            if (g_slv_rx_pos < 64u) {
+                g_slv_rx_cur[g_slv_rx_pos++] = (uint8_t)(cmd & 0xFFu);
+            } else {
+                g_slv_rx_overflow = 1u;
+            }
+        }
+    }
+
+    /* 3. Finalize RX & reset TX cursor on STOP / RESTART BEFORE handling any new RD_REQ */
     if (stat & I2C_IC_INTR_STAT_R_STOP_DET_BITS) {
         (void)hw->clr_stop_det;
+        slv_isr_finalize_rx();
         g_slv_tx_in_prog = 0;
         g_slv_tx_pos = 0;
-        g_slv_rx_pos = 0;
     }
     if (stat & I2C_IC_INTR_STAT_R_RESTART_DET_BITS) {
         (void)hw->clr_restart_det;
+        slv_isr_finalize_rx();
         g_slv_tx_in_prog = 0;
         g_slv_tx_pos = 0;
+    }
+
+    /* 4. Feed TX snapshot on RD_REQ (up to 8B bulk push into 16-entry DW_apb_i2c TX FIFO) */
+    if (stat & I2C_IC_INTR_STAT_R_RD_REQ_BITS) {
+        if (!g_slv_tx_in_prog) {
+            uint8_t idx = g_slv_tx_active;
+            __dmb();
+            uint8_t tlen = g_slv_tx_lens[idx];
+            if (tlen != 32u && tlen != 64u) tlen = 64u;
+            memcpy(g_slv_tx_snap, g_slv_tx_bufs[idx], tlen);
+            g_slv_tx_snap_len = tlen;
+            g_slv_tx_pos = 0;
+            g_slv_tx_in_prog = 1;
+        }
+        if (g_slv_tx_pos < g_slv_tx_snap_len) {
+            uint8_t pushed = 0u;
+            while (pushed < 8u && hw->txflr < 12u && g_slv_tx_pos < g_slv_tx_snap_len) {
+                hw->data_cmd = g_slv_tx_snap[g_slv_tx_pos++];
+                pushed++;
+            }
+        } else {
+            hw->data_cmd = 0xFFu;
+        }
+        (void)hw->clr_rd_req;
     }
 }
 
@@ -761,11 +909,18 @@ int rp_hal_i2c_slave_init(uint8_t addr, uint32_t baud_hz) {
     memset(g_slv_rx_cur, 0, sizeof(g_slv_rx_cur));
     memset(g_slv_rx_ready, 0, sizeof(g_slv_rx_ready));
     memset(g_slv_tx_bufs, 0, sizeof(g_slv_tx_bufs));
+    g_slv_tx_lens[0] = 64u;
+    g_slv_tx_lens[1] = 64u;
     g_slv_rx_pos = 0;
+    g_slv_rx_active = 0;
+    g_slv_rx_overflow = 0;
+    g_slv_rx_ready_len = 0;
     g_slv_rx_flag = 0;
     g_slv_tx_active = 0;
+    g_slv_tx_snap_len = 64u;
     g_slv_tx_pos = 0;
     g_slv_tx_in_prog = 0;
+    g_slv_acks_ready = 0;
 
     i2c_init(i2c1, g_i2c_baud);
     gpio_set_function(CH_I2C_SDA_PIN, GPIO_FUNC_I2C);
@@ -776,6 +931,12 @@ int rp_hal_i2c_slave_init(uint8_t addr, uint32_t baud_hz) {
     i2c_set_slave_mode(i2c1, true, addr);
 
     i2c_hw_t *hw = i2c_get_hw(i2c1);
+    /* Disable General Call (0x00) ACK and fire STOP_DET only when THIS slave was addressed */
+    hw->enable = 0;
+    hw->con |= I2C_IC_CON_STOP_DET_IFADDRESSED_BITS;
+    hw->ack_general_call = 0u;
+    hw->enable = 1;
+
     hw->intr_mask = I2C_IC_INTR_MASK_M_RX_FULL_BITS |
                     I2C_IC_INTR_MASK_M_RD_REQ_BITS |
                     I2C_IC_INTR_MASK_M_TX_ABRT_BITS |
@@ -806,21 +967,44 @@ int rp_hal_i2c_slave_has_rx(void) {
 int rp_hal_i2c_slave_poll_rx(uint8_t out_frame[64]) {
     if (!g_slv_rx_flag) return 0;
     uint32_t irq = save_and_disable_interrupts();
-    int got = 0;
+    int rlen = 0;
     if (g_slv_rx_flag) {
-        memcpy(out_frame, g_slv_rx_ready, 64u);
+        rlen = (int)g_slv_rx_ready_len;
+        if (rlen == 32 || rlen == 64) {
+            memcpy(out_frame, g_slv_rx_ready, (size_t)rlen);
+        }
         g_slv_rx_flag = 0;
-        got = 1;
+        g_slv_rx_ready_len = 0;
     }
     restore_interrupts(irq);
-    return got;
+    return rlen;
 }
 
-void rp_hal_i2c_slave_set_tx(const uint8_t frame[64]) {
+void rp_hal_i2c_slave_set_tx(const uint8_t *frame, size_t len, int require_idle) {
+    if (len != 32u && len != 64u) len = 64u;
+    uint32_t irq = save_and_disable_interrupts();
+    if (require_idle && g_slv_rx_flag) {
+        restore_interrupts(irq);
+        return; /* Never overwrite ISR RECEIVED marker for a newer pending request */
+    }
     uint8_t next = (uint8_t)(1u - g_slv_tx_active);
-    memcpy(g_slv_tx_bufs[next], frame, 64u);
+    memcpy(g_slv_tx_bufs[next], frame, len);
+    g_slv_tx_lens[next] = (uint8_t)len;
     __dmb();
     g_slv_tx_active = next;
+    restore_interrupts(irq);
+}
+
+void rp_hal_i2c_slave_set_rx_acks(const uint8_t v1_64[64],
+                                  const uint8_t v2_32[32],
+                                  const uint8_t v2_64[64]) {
+    uint32_t irq = save_and_disable_interrupts();
+    memcpy(g_slv_ack_v1_64, v1_64, 64u);
+    memcpy(g_slv_ack_v2_32, v2_32, 32u);
+    memcpy(g_slv_ack_v2_64, v2_64, 64u);
+    __dmb();
+    g_slv_acks_ready = 1u;
+    restore_interrupts(irq);
 }
 
 /* ---------------- Flash (flash_safe_execute for dual-core safety) ---------------- */

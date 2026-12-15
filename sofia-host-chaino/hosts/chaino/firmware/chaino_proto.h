@@ -1,28 +1,32 @@
-/* Chaino I2C binary protocol v1 (fixed 64-byte request/response frames).
+/* Chaino I2C binary protocol v1/v2 (v1: fixed 64B; v2: negotiated 32B/64B dual-fixed + addr CRC).
    Wire layout (all multi-byte integers little-endian):
-     [0]     magic       = 0xC1
-     [1]     proto_ver   = 1
-     [2]     op          = CH_OP_*
-     [3]     status      = CH_ST_* (0 in requests)
-     [4..7]  session_id  = uint32_t
-     [8..11] seq         = uint32_t
-     [12]    payload_len = 0..48
-     [13]    flags       = uint8_t
-     [14..61] payload    = 48 bytes (unused bytes zero-filled)
-     [62..63] crc16      = CRC-16/CCITT-FALSE over bytes [0..61] */
+     [0]      magic       = 0xC1
+     [1]      proto_ver   = 1 (v1, 64B) or 2 (v2, 32B SHORT or 64B LONG, CRC folds target I2C addr)
+     [2]      op          = CH_OP_*
+     [3]      status      = CH_ST_* (0 in requests)
+     [4..7]   session_id  = uint32_t (independent per remote node)
+     [8..11]  seq         = uint32_t
+     [12]     payload_len = 0..16 (32B SHORT) or 0..48 (64B LONG)
+     [13]     flags       = uint8_t (CH_FLAG_*)
+     [14..N-3] payload    = 16 bytes (SHORT) or 48 bytes (LONG), unused bytes zero-filled
+     [N-2..N-1] crc16     = CRC-16/CCITT-FALSE over [0..N-3] (v2 also folds 1-byte target I2C addr) */
 #ifndef CHAINO_PROTO_H
 #define CHAINO_PROTO_H
 
 #include <stddef.h>
 #include <stdint.h>
 
-/* Opt in on SESSION_BEGIN. Legacy masters do not send heartbeats. */
-#define CH_FLAG_LEASE         0x01u
+/* Opt-in capability flags on SESSION_BEGIN (echoed by Slave if supported). */
+#define CH_FLAG_LEASE         0x01u /* 2s lease + 500ms heartbeat */
+#define CH_FLAG_V2_DUAL       0x02u /* v2 dual-fixed 32B/64B frames + destination address in CRC-16 */
 #define CH_HEARTBEAT_MS       500u
 #define CH_LEASE_MS           2000u
+#define CH_FRAME_SHORT        32u
 #define CH_FRAME_SIZE         64u
 #define CH_FRAME_MAGIC        0xC1u
 #define CH_PROTO_VER          1u
+#define CH_PROTO_VER_2        2u
+#define CH_PAYLOAD_SHORT      16u
 #define CH_PAYLOAD_MAX        48u
 #define CH_SCAN_MAX_NODES     32u
 #define CH_I2C_ADDR_COUNT     112u /* 0x08..0x77 inclusive */
@@ -35,7 +39,9 @@ enum {
     CH_RPC_ERR_STOPPED         = -2,
     CH_RPC_ERR_SESSION_EXPIRED = -3,
     CH_RPC_ERR_REMOTE          = -4,
-    CH_RPC_ERR_SEQ_CONFLICT    = -5
+    CH_RPC_ERR_SEQ_CONFLICT    = -5,
+    CH_RPC_ERR_UNSUPPORTED_VER = -6,
+    CH_RPC_ERR_BUS_CONFLICT    = -7
 };
 
 /* Status codes in response frame byte [3] */
@@ -46,7 +52,9 @@ enum {
     CH_ST_BAD_FRAME       = 3,
     CH_ST_NO_REQ          = 4,
     CH_ST_SEQ_CONFLICT    = 5,
-    CH_ST_SESSION_EXPIRED = 6
+    CH_ST_SESSION_EXPIRED = 6,
+    CH_ST_RECEIVED        = 7, /* ISR finished receiving frame; Core 0 processing pending */
+    CH_ST_UNSUPPORTED_VER = 8  /* Unsupported proto_ver; Master must fail immediately */
 };
 
 /* Single source of truth for Chaino I2C op codes */
@@ -127,10 +135,38 @@ typedef struct ch_ScanNode {
     char    who[32];
 } ch_ScanNode;
 
-/* CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF; check("123456789") == 0x29B1) */
-uint16_t chaino_crc16(const uint8_t *data, size_t len);
+/* Stage 2: I2C1 Master RPC telemetry & latency stats */
+typedef struct ch_I2cStats {
+    uint32_t rpc_ok;
+    uint32_t rpc_err;
+    uint32_t writes;
+    uint32_t reads;
+    uint32_t first_read_ok;
+    uint32_t received_polls;
+    uint32_t busy_polls;
+    uint32_t crc_retries;
+    uint32_t retransmits;
+    uint32_t bus_recovers;
+    uint32_t v2_short_rpcs;
+    uint32_t v2_long_rpcs;
+    uint32_t v1_rpcs;
+    uint64_t bytes_tx;
+    uint64_t bytes_rx;
+    uint64_t total_us;
+    uint32_t max_us;
+} ch_I2cStats;
 
-/* Frame codec */
+/* CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF; check("123456789") == 0x29B1; 4-bit nibble LUT) */
+uint16_t chaino_crc16(const uint8_t *data, size_t len);
+uint16_t chaino_crc16_addr(const uint8_t *data, size_t len, uint8_t addr);
+
+/* Frame codec (v1 64B and v2 32B/64B dual-fixed + destination addr CRC) */
+size_t chaino_op_frame_size(uint8_t op);
+void chaino_frame_encode_ex(const ch_Frame *f, uint8_t proto_ver, uint8_t addr,
+                            uint8_t *out, size_t frame_len);
+/* Returns 0 on OK, -1 bad header/len, -2 CRC mismatch, -3 unsupported proto_ver */
+int  chaino_frame_decode_ex(const uint8_t *raw, size_t frame_len, uint8_t addr,
+                            ch_Frame *out, uint8_t *out_ver);
 void chaino_frame_encode(const ch_Frame *f, uint8_t out[CH_FRAME_SIZE]);
 int  chaino_frame_decode(const uint8_t raw[CH_FRAME_SIZE], ch_Frame *out);
 
@@ -144,11 +180,16 @@ double chaino_get_f64(const uint8_t *p);
 void chaino_master_init(uint32_t baud_hz);
 uint32_t chaino_master_new_session(void);
 uint32_t chaino_master_next_seq(void);
+void chaino_master_set_node_v2(uint8_t addr, int enable);
+int  chaino_master_node_is_v2(uint8_t addr);
+void chaino_master_clear_v2_all(void);
+void chaino_master_get_stats(ch_I2cStats *out);
+void chaino_master_reset_stats(void);
 int chaino_master_rpc(uint8_t addr, uint8_t op, uint32_t session_id,
                       const uint8_t *req_payload, uint8_t req_len,
                       ch_Frame *out_resp, uint32_t timeout_ms,
                       char *err, size_t err_cap);
-/* Cleanup-only RPC: ignores STOP flag and uses rp_hal_delay_ms_raw() so SESSION_END
+/* Cleanup-only RPC: ignores STOP flag and uses raw delays so SESSION_END
    completes reliably during STOP / re-run / BOOTSEL teardown. */
 int chaino_master_rpc_cleanup(uint8_t addr, uint8_t op, uint32_t session_id,
                               const uint8_t *req_payload, uint8_t req_len,
@@ -166,6 +207,8 @@ void chaino_slave_poll(void);
 void chaino_slave_poll_busy(void);
 void chaino_slave_reset_session(void);
 void chaino_module_reset(void);
+void rp_module_request_stop(void); /* cancels active Slave module VM on SESSION_END */
+/* Returns 0 on OK, -1 on normal error, -2 on fatal stop/timeout/OOM (slave session was reset) */
 int chaino_module_request(const ch_Frame *req, ch_Frame *resp, char *err, size_t cap);
 int  chaino_slave_has_active_neo_on_pin(uint32_t pin);
 
