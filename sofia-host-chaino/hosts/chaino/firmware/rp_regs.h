@@ -22,6 +22,8 @@ static void rp_fn_onexit(sf_Call *c);
 static void rp_fn_deviceexit(sf_Call *c);
 static void rp_fn_note(sf_Call *c);
 static void rp_fn_scan(sf_Call *c);
+static void rp_bind_module(sf_Call *c);
+static void rp_module_call(sf_Call *c);
 
 /* Chaino base class */
 static void ch_board_init(sf_Call *c);
@@ -299,6 +301,8 @@ static inline int chaino_register_tables(sf_State *S,
         SF_FUNC("onDeviceExit", RP_FN(rp_fn_deviceexit), "a"),
         SF_FUNC("note",    RP_FN(rp_fn_note),    "s"),
         SF_FUNC("scan",    RP_FN(rp_fn_scan),    ""),
+        SF_FUNC("bindModule", RP_FN(rp_bind_module), "f"),
+        SF_FUNC("moduleCall", RP_FN(rp_module_call), "iiis"),
         SF_END
     };
 #undef RP_CORE_UTIL_REGS

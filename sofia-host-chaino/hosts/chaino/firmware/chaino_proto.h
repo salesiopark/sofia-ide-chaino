@@ -107,7 +107,9 @@ enum {
     CH_OP_OLED_OBJ_MOTION = 0x69,
     CH_OP_OLED_OBJ_DATA   = 0x6A,
     CH_OP_OLED_OBJ_GET    = 0x6B,
-    CH_OP_OLED_GROUP_OP   = 0x6C
+    CH_OP_OLED_GROUP_OP   = 0x6C,
+    CH_OP_MODULE_CALL     = 0x70,
+    CH_OP_MODULE_API      = 0x71
 };
 
 typedef struct ch_Frame {
@@ -161,7 +163,10 @@ int chaino_master_scan_addrs(uint8_t out_addrs[CH_I2C_ADDR_COUNT]);
 /* Slave side (Core 0 service loop; ISR only transfers bytes) */
 void chaino_slave_init(uint8_t self_addr, const char *fw_version);
 void chaino_slave_poll(void);
+void chaino_slave_poll_busy(void);
 void chaino_slave_reset_session(void);
+void chaino_module_reset(void);
+int chaino_module_request(const ch_Frame *req, ch_Frame *resp, char *err, size_t cap);
 int  chaino_slave_has_active_neo_on_pin(uint32_t pin);
 
 #endif

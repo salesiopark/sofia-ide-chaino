@@ -44,6 +44,8 @@ static void send_error(uint8_t kind, const char *msg, size_t mlen) {
     core0_post_frame(RP_PKT_ERROR, 0, p, (uint16_t)(1u + mlen));
 }
 
+#include "rp_module_service.inc"
+
 /* All VM outcomes, including setup failures, publish exactly one terminal STATUS. */
 static int run_slot(const rp_SlotInfo *slot) {
     uint32_t key = vm_enter();

@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import sys
+from chaino_image import MODULE_OFFSET, combine
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FW_DIR = os.path.join(HERE, 'firmware')
@@ -166,11 +167,15 @@ def build_uf2(board='hana'):
         print(f'Firmware [{board}] binary size: {bin_sz:,} bytes '
               f'(Config A starts at {RP_CFG_A_OFFSET:,} bytes, margin {RP_CFG_A_OFFSET - bin_sz:,} bytes)',
               flush=True)
-        if bin_sz >= RP_CFG_A_OFFSET:
-            print('ERROR: firmware image overlaps Flash Config A (0x17E000)!', file=sys.stderr)
+        if bin_sz >= MODULE_OFFSET:
+            print('ERROR: firmware image overlaps module region (0x140000)!', file=sys.stderr)
             sys.exit(1)
 
-    shutil.copy2(src_uf2, dst_uf2)
+    # Reinstalling stock firmware must disable an older module even if its API still matches.
+    with open(src_uf2, 'rb') as src:
+        firmware = combine(src.read(), bytes(256))
+    with open(dst_uf2, 'wb') as dst:
+        dst.write(firmware)
     print(f'Built UF2 firmware: {dst_uf2}', flush=True)
 
 

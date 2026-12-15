@@ -53,6 +53,13 @@
         <path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>
       </svg>
     </button>
+    <button class="ab-btn" data-view="lib" role="tab" title="라이브러리 (누르면 import 문 추가)" aria-label="라이브러리">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M4 4.5h4v15H4zM9.5 4.5h4v15h-4z"/>
+        <path d="M14.8 5.6l3.6-1 3.4 13.9-3.6 1z"/>
+        <path d="M4 8h4M9.5 8h4M4 16h4M9.5 16h4"/>
+      </svg>
+    </button>
   </nav>
 
   <div id="work-left">
@@ -74,6 +81,15 @@
             <button id="btn-refresh-board" class="side-icon" title="USB 연결 상태 새로 고침">⟳</button>
           </div>
           <div id="board-panel-body" class="side-body"></div>
+        </div>
+
+        <!-- View 3: Libraries (click to insert an import line) -->
+        <div id="view-lib" class="side-view" hidden>
+          <div class="side-head">
+            <span class="side-title">라이브러리</span>
+            <button id="btn-refresh-lib" class="side-icon" title="라이브러리 목록 새로 고침">⟳</button>
+          </div>
+          <div id="lib-panel-body" class="side-body"></div>
         </div>
       </aside>
 

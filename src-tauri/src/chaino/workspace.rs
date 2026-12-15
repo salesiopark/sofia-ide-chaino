@@ -113,11 +113,11 @@ pub fn create_chaino_project(parent_dir: &Path, name: &str) -> Result<PathBuf, S
     }
     fs::create_dir_all(&proj_dir).map_err(|e| format!("폴더 생성 실패: {}", e))?;
 
-    fs::write(proj_dir.join("config.sf"), "const HOST = 'chaino'\n")
-        .map_err(|e| format!("config.sf 생성 실패: {}", e))?;
+    fs::write(proj_dir.join("init.sf"), "const HOST = 'chaino'\n")
+        .map_err(|e| format!("init.sf 생성 실패: {}", e))?;
 
     let main_src = format!(
-        "-- Chaino 프로젝트: {}\nimport hana (Hana)\n\nlet board = Hana()\nprint('{} started on {{board.who()}}!')\n\nlet led = board.Pin(15).setOutput()\nwhile true do\n    led.write(true)\n    sleep(500)\n    led.write(false)\n    sleep(500)\nend\n",
+        "-- Chaino 프로젝트: {}\nimport chaino (Hana)\n\nlet board = Hana()\nprint('{} started on {{board.who()}}!')\n\nlet led = board.Pin(15).setOutput()\nwhile true do\n    led.write(true)\n    sleep(500)\n    led.write(false)\n    sleep(500)\nend\n",
         trimmed, trimmed
     );
     fs::write(proj_dir.join("main.sf"), main_src)
@@ -258,4 +258,24 @@ pub fn list_manuals(docs_dir: &Path) -> Vec<ManualInfo> {
         out.extend(extras);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_chaino_project_uses_init_sf_and_unified_import() {
+        let base = std::env::temp_dir().join(format!("chaino-ws-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let proj = create_chaino_project(&base, "demo").unwrap();
+        assert!(proj.join("init.sf").is_file());
+        assert!(!proj.join("config.sf").exists());
+        let init_txt = fs::read_to_string(proj.join("init.sf")).unwrap();
+        assert!(init_txt.contains("const HOST = 'chaino'"));
+        let main_txt = fs::read_to_string(proj.join("main.sf")).unwrap();
+        assert!(main_txt.contains("import chaino (Hana)"));
+        let _ = fs::remove_dir_all(&base);
+    }
 }

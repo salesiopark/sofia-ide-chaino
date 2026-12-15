@@ -330,6 +330,35 @@ button:disabled { opacity: 0.45; cursor: default; }
 .example-title { font-weight: 600; color: #9cdcfe; font-size: 12.5px; }
 .example-desc { color: #a0a0a0; font-size: 11.5px; margin-top: 3px; line-height: 1.4; }
 
+/* Library palette (Lib view): one button per lib/<name>/main.sf */
+.lib-hint { font-size: 11.5px; color: #9a9a9a; line-height: 1.45; margin: 0 2px 8px; }
+.lib-btn {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  text-align: left;
+  padding: 7px 10px;
+  margin-bottom: 6px;
+  background: #1f1f20;
+  color: inherit;
+  border: 1px solid #333;
+  border-radius: 5px;
+}
+.lib-btn:hover:not(:disabled), .lib-btn:focus-visible { background: #2a2d32; border-color: #4a6b8a; outline: none; }
+.lib-btn:active { background: #31363d; }
+.lib-name { display: block; font-weight: 600; color: #9cdcfe; font-size: 12.5px; }
+.lib-tag { margin-left: 6px; font-weight: 400; font-size: 11px; color: #d7ba7d; }
+.lib-import {
+  display: block;
+  margin-top: 3px;
+  font: 11.5px Consolas, "D2Coding", monospace;
+  color: #ce9178;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lib-desc { display: block; margin-top: 3px; color: #a0a0a0; font-size: 11.5px; line-height: 1.4; }
+
 /* Splitters */
 .splitter { flex: none; position: relative; z-index: 10; background: transparent; }
 .splitter.col { width: 6px; margin: 0 -3px; cursor: col-resize; }

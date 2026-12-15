@@ -316,6 +316,10 @@ static void rp_host_keepalive_step(int max_nodes) {
     uint64_t now = rp_hal_millis();
     if (now < next_heartbeat_check) return;
     next_heartbeat_check = now + 10u;
+    if (rp_is_slave()) {
+        chaino_slave_poll_busy();
+        return;
+    }
     int sent = 0;
     for (unsigned step = 0; step < CH_MAX_REMOTE_NODES && sent < max_nodes; ++step) {
         unsigned idx = (g_hb_cursor + step) % CH_MAX_REMOTE_NODES;
@@ -613,6 +617,7 @@ static void rp_fn_note(sf_Call *c) {
 }
 
 static void rp_fn_scan(sf_Call *c) {
+    if (rp_is_slave()) sf_error(c, "scan requires Master mode");
     sf_State *S = sf_state(c);
     uint8_t addrs[CH_I2C_ADDR_COUNT];
     int n = chaino_master_scan_addrs(addrs);
@@ -650,6 +655,7 @@ static void board_init_impl(sf_Call *c, uint8_t kind, uint8_t caps) {
     }
 
     if (addr != 0) {
+        if (rp_is_slave()) sf_error(c, "remote devices require Master mode");
         int existing = remote_find_idx(addr);
         if (existing < 0) {
             unsigned i = 0;
@@ -1724,10 +1730,13 @@ static void ch_tone_free(sf_State *S, void *data) {
 
 /* ---------------- OLED Module Implementation ---------------- */
 #include "rp_host_oled.inc"
+#include "rp_module.inc"
 
 /* ---------------- Host Lifecycle & Hostlist Cache ---------------- */
 
 int rp_host_reset_ex(char *warn_buf, size_t warn_cap) {
+    g_module_ref = 0;
+    g_module_binding = 0;
     if (warn_buf && warn_cap > 0) warn_buf[0] = '\0';
 
     /* 1. Reset local RP2040 hardware resources FIRST (N3: immediate local safety) */
@@ -1842,5 +1851,6 @@ int rp_host_build_hostlist_cache(sf_Alloc alloc, void *ud,
     if (hb.overflow) return -200;
     if (out_len) *out_len = hb.len;
     if (out_hash) *out_hash = rp_host_compute_hash_from_list(out_buf, hb.len);
+    if (out_hash) rp_module_probe(*out_hash);
     return 0;
 }

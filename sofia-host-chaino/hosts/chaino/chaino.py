@@ -1117,6 +1117,13 @@ class Rp2040Client:
             raise RuntimeError(f'CHAIN_SET_ADDR rejected: {p[2:].decode("utf-8", errors="replace")}')
         return p[1] if len(p) >= 2 else new_addr
 
+    def module_api(self, addr=None):
+        seq = self.send(0x0e, b'' if addr is None else bytes([addr]))
+        kind, _, raw = self.wait_for({0x0e, PKT_NACK}, seq=seq, timeout=3.0)
+        if kind == PKT_NACK:
+            raise RuntimeError(raw[2:].decode('utf-8', errors='replace'))
+        return raw.decode('utf-8')
+
     def get_hostlist(self) -> str:
         seq = self.send(PKT_GET_HOSTLIST)
         buf = bytearray()
@@ -1326,7 +1333,7 @@ def parse_sfc_header(sfc_bytes: bytes):
     return ver, host_hash
 
 
-def compile_sf(sf_path: str, hostlist_text: str) -> bytes:
+def compile_sf(sf_path: str, hostlist_text: str, device_api=None) -> bytes:
     sf_abs = os.path.abspath(sf_path)
     root = os.path.dirname(sf_abs)
     build_dir = os.path.join(root, 'build')
@@ -1337,7 +1344,10 @@ def compile_sf(sf_path: str, hostlist_text: str) -> bytes:
     with open(hl_path, 'w', encoding='utf-8', newline='\n') as f:
         f.write(hostlist_text)
 
-    cmd = [sys.executable, '-X', 'utf8', COMPILER, '--host-list', hl_path]
+    cmd = [sys.executable, '-X', 'utf8', os.path.join(HERE, 'chaino_compile.py'),
+           COMPILER, '--host-list', hl_path]
+    if device_api:
+        cmd.extend(['--device-api', device_api])
     if os.path.isdir(DEFAULT_LIB_DIR):
         cmd.extend(['--lib-dir', DEFAULT_LIB_DIR])
     cmd.extend(['--save', sfc_path, sf_abs])
@@ -1362,6 +1372,10 @@ ChainoClient = Rp2040Client
 
 
 def main(argv):
+    if len(argv) == 3 and argv[1] == '--build-module':
+        return subprocess.call([sys.executable, '-X', 'utf8', os.path.join(HERE, 'chaino_compile.py'),
+                                COMPILER, '--host-list', DEFAULT_HOSTLIST, '--lib-dir', DEFAULT_LIB_DIR,
+                                '--firmware', os.path.abspath(argv[2])])
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
         sys.stderr.reconfigure(encoding='utf-8')
@@ -1617,7 +1631,8 @@ def main(argv):
             raise RuntimeError(f'Hostlist hash mismatch: board=0x{info["host_api_hash"]:08X}, list=0x{hl_hash:08X}')
 
         # 2. Compile .sf -> .sfc using the board's exact hostlist
-        sfc_bytes = compile_sf(sf_path, hostlist)
+        api = client.module_api() if 'moduleCall:func(' in hostlist else None
+        sfc_bytes = compile_sf(sf_path, hostlist, api)
         sfc_ver, sfc_hash = parse_sfc_header(sfc_bytes)
 
         # 3. Pre-flight compatibility & size checks before touching Flash

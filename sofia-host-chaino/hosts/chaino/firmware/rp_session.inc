@@ -160,6 +160,12 @@ static void receive_command(const rp_Frame *f) {
         core1_send_hostlist(f->seq);
         return;
     }
+    if (f->type == RP_PKT_MODULE_API && f->len == 0) {
+        size_t n;
+        const uint8_t *api = rp_module_api(&n);
+        core1_send_frame(RP_PKT_MODULE_API, f->seq, api, (uint16_t)n);
+        return;
+    }
     if (f->type == RP_PKT_STOP) vm_trigger_stop_locked(1);
     else if (f->type == RP_PKT_UPLOAD_BEGIN || f->type == RP_PKT_BOOTSEL)
         vm_trigger_stop_locked(0);
@@ -168,7 +174,7 @@ static void receive_command(const rp_Frame *f) {
     if ((g_run_pending || g_board_state == RP_STATE_RUNNING ||
          g_board_state == RP_STATE_STOPPING || g_board_state == RP_STATE_LOADING) &&
         (f->type == RP_PKT_CHAIN_SCAN || f->type == RP_PKT_CHAIN_SET_ADDR ||
-         f->type == RP_PKT_ERASE_SLOT || f->type == RP_PKT_RUN)) {
+         f->type == RP_PKT_MODULE_API || f->type == RP_PKT_ERASE_SLOT || f->type == RP_PKT_RUN)) {
         vm_leave(key);
         uint8_t busy[] = "  board is busy running a program; stop it first";
         busy[0] = f->type;

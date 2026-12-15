@@ -9,18 +9,18 @@ const { chainoHost, chainoLayout, HOST_ROOT } = require('../core/hosts/chaino.js
 
 function chainoProjectFiles(name) {
   return [
-    ['config.sf', "const HOST = 'chaino'\n"],
+    ['init.sf', "const HOST = 'chaino'\n"],
     ['main.sf', [
-      'import chaino as ch',
+      'import chaino (Hana)',
       '',
-      'let hana = ch.Hana()',
+      'let hana = Hana()',
       `print('${name} started on {hana.who()}!')`,
-      'let led = hana.Pin(15, ch.OUT)',
+      'let led = hana.Pin(15).setOutput()',
       'while true do',
       '    led.write(true)',
-      '    ch.sleep(500)',
+      '    sleep(500)',
       '    led.write(false)',
-      '    ch.sleep(500)',
+      '    sleep(500)',
       'end',
       '',
     ].join('\n')],

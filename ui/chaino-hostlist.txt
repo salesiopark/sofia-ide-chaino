@@ -31,7 +31,7 @@ func millis
 func onExit a
 func poll 
 func sleep n
-module chaino memUsed:func(),millis:func(),note:func(s),onDeviceExit:func(a),onExit:func(a),poll:func(),scan:func(),sleep:func(n)
+module chaino bindModule:func(f),memUsed:func(),millis:func(),moduleCall:func(iiis),note:func(s),onDeviceExit:func(a),onExit:func(a),poll:func(),scan:func(),sleep:func(n)
 module hana FALLING:num,GRB:num,GRBW:num,PULL_DOWN:num,PULL_UP:num,RGB:num,RGBW:num,RISING:num
 module oled OFF:num,ON:num
 module rpp FALLING:num,GRB:num,GRBW:num,PULL_DOWN:num,PULL_UP:num,RGB:num,RGBW:num,RISING:num

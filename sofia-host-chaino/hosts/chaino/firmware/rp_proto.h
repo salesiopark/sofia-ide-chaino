@@ -25,6 +25,7 @@ enum {
     RP_PKT_BOOTSEL        = 0x0B, /* PC -> Board: reboot into RP2040 ROM UF2 BOOTSEL mode */
     RP_PKT_CHAIN_SCAN     = 0x0C, /* PC -> Board: scan I2C1 Chaino slaves (IDLE only) */
     RP_PKT_CHAIN_SET_ADDR = 0x0D, /* PC -> Board: [target_addr:u8 (0=self) | new_addr:u8] */
+    RP_PKT_MODULE_API     = 0x0E, /* PC <-> board: compact JSON (empty if no module) */
     RP_PKT_ACK            = 0x10, /* Board -> PC: [req_type:1 | code:1 | extra...] */
     RP_PKT_NACK           = 0x11, /* Board -> PC: [req_type:1 | code:1 | msg...] */
     RP_PKT_STDOUT         = 0x20, /* Board -> PC: [flags:1 (bit0=dropped) | utf8...] */

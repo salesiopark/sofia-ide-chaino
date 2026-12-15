@@ -2,7 +2,7 @@
    Key adjustments for SofiaScript VM:
    1. Core 0 stack (.stack_dummy, 12 KB) placed at top of main 256 KB RAM instead of 4 KB SCRATCH_Y.
    2. Core 1 stack (.stack1_dummy, 3.5 KB) kept in 4 KB SCRATCH_X (with MPU guard headroom).
-   3. Link-time assertion guaranteeing __flash_binary_end < Config A (0x1017E000). */
+   3. Link-time assertion guaranteeing __flash_binary_end < module region (0x10140000). */
 
 MEMORY
 {
@@ -184,6 +184,6 @@ SECTIONS
     PROVIDE(__stack = __StackTop);
 
     ASSERT(__StackLimit >= __HeapLimit, "region RAM overflowed")
-    ASSERT(__flash_binary_end < 0x1017E000, "Firmware overlaps Flash Config A (0x1017E000)")
+    ASSERT(__flash_binary_end < 0x10140000, "Firmware overlaps Chaino module (0x10140000)")
     ASSERT(__binary_info_header_end - __logical_binary_start <= 256, "Binary info must be in first 256 bytes of the binary")
 }

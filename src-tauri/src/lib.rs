@@ -11,7 +11,7 @@ use std::thread;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use chaino::compiler::{compile_sf, Diagnostic};
+use chaino::compiler::{build_custom_firmware, compile_sf, compile_sf_with_api, Diagnostic};
 use chaino::flash::{flash_uf2, FlashResult};
 use chaino::proto::{
     parse_i2c_addr, validate_chain_addrs, BoardInfo, ChainNode, ChainoClient, MonitorEvent,
@@ -495,6 +495,40 @@ async fn chaino_flash_uf2(
 }
 
 #[tauri::command]
+async fn chaino_build_firmware(
+    state: State<'_, AppState>,
+    project_dir: String,
+) -> Result<CompileOnlyResult, String> {
+    let paths = state.paths.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        match build_custom_firmware(
+            Path::new(&project_dir),
+            &paths.hostlist_txt,
+            &paths.python_exe,
+            &paths.compiler_py,
+            &paths.lib_dir,
+        ) {
+            Ok(out_path) => Ok(CompileOnlyResult {
+                ok: true,
+                message: format!("Custom Firmware 빌드 완료: {}", out_path),
+                sfc_size: 0,
+                diagnostics: Vec::new(),
+                stderr: String::new(),
+            }),
+            Err(fail) => Ok(CompileOnlyResult {
+                ok: false,
+                message: fail.message,
+                sfc_size: 0,
+                diagnostics: fail.diagnostics,
+                stderr: fail.stderr,
+            }),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn chaino_compile_only(
     state: State<'_, AppState>,
     file_path: String,
@@ -577,18 +611,30 @@ fn run_with_transport<T: Transport>(
         ));
     }
 
-    // 3. Compile .sf -> .sfc via Python compiler
+    // 3. Compile .sf -> .sfc via Python compiler (fetch embedded custom module API if supported)
+    let device_api = if hostlist.contains("moduleCall:func(") {
+        client
+            .module_api(None)
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+    } else {
+        None
+    };
+    if device_api.is_some() {
+        emit_out(app, "[chaino] 보드 내장 커스텀 모듈 API를 감지했습니다.\n", "info");
+    }
     emit_out(
         app,
         format!("[chaino] 컴파일 중: {}\n", sf_path.display()),
         "info",
     );
-    let compiled = match compile_sf(
+    let compiled = match compile_sf_with_api(
         sf_path,
         &hostlist,
         &paths.python_exe,
         &paths.compiler_py,
         Some(&paths.lib_dir),
+        device_api.as_deref(),
     ) {
         Ok(c) => {
             let _ = app.emit(
@@ -952,6 +998,7 @@ pub fn run() {
             chaino_erase,
             chaino_bootsel,
             chaino_flash_uf2,
+            chaino_build_firmware,
             chaino_compile_only,
             chaino_run_file,
             chaino_clear_active_run,

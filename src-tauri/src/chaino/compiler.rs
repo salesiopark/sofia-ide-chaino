@@ -115,6 +115,17 @@ pub fn compile_sf(
     compiler_py: &Path,
     lib_dir: Option<&Path>,
 ) -> Result<CompiledSfc, CompileFailure> {
+    compile_sf_with_api(sf_path, hostlist_text, python_exe, compiler_py, lib_dir, None)
+}
+
+pub fn compile_sf_with_api(
+    sf_path: &Path,
+    hostlist_text: &str,
+    python_exe: &str,
+    compiler_py: &Path,
+    lib_dir: Option<&Path>,
+    device_api: Option<&str>,
+) -> Result<CompiledSfc, CompileFailure> {
     if !sf_path.is_file() {
         return Err(CompileFailure {
             message: format!("소스 파일을 찾을 수 없습니다: {}", sf_path.display()),
@@ -154,10 +165,22 @@ pub fn compile_sf(
     })?;
 
     let mut cmd = Command::new(python_exe);
-    cmd.args(["-X", "utf8"])
-        .arg(compiler_py)
+    cmd.args(["-X", "utf8"]);
+    let adapter = lib_dir
+        .and_then(Path::parent)
+        .map(|p| p.join("chaino_compile.py"))
+        .filter(|p| p.is_file());
+    if let Some(ref ad) = adapter {
+        cmd.arg(strip_unc_prefix(ad));
+    }
+    cmd.arg(compiler_py)
         .arg("--host-list")
         .arg(&hl_path);
+    if adapter.is_some() {
+        if let Some(api) = device_api.filter(|s| !s.trim().is_empty()) {
+            cmd.arg("--device-api").arg(api);
+        }
+    }
     if let Some(ld) = lib_dir {
         if ld.is_dir() {
             cmd.arg("--lib-dir").arg(strip_unc_prefix(ld));
@@ -217,6 +240,75 @@ pub fn compile_sf(
         sfc_path,
         warnings: diagnostics,
     })
+}
+
+pub fn build_custom_firmware(
+    project_dir: &Path,
+    hostlist_txt: &Path,
+    python_exe: &str,
+    compiler_py: &Path,
+    lib_dir: &Path,
+) -> Result<String, CompileFailure> {
+    let init_sf = project_dir.join("init.sf");
+    if !init_sf.is_file() {
+        return Err(CompileFailure {
+            message: format!("프로젝트 루트에 init.sf가 없습니다: {}", init_sf.display()),
+            stderr: String::new(),
+            diagnostics: Vec::new(),
+        });
+    }
+    let adapter = lib_dir
+        .parent()
+        .map(|p| p.join("chaino_compile.py"))
+        .filter(|p| p.is_file())
+        .ok_or_else(|| CompileFailure {
+            message: "chaino_compile.py를 찾을 수 없습니다.".into(),
+            stderr: String::new(),
+            diagnostics: Vec::new(),
+        })?;
+    let init_abs = fs::canonicalize(&init_sf).unwrap_or(init_sf);
+    let init_clean = strip_unc_prefix(&init_abs);
+    let root = init_clean.parent().unwrap_or(project_dir);
+
+    let mut cmd = Command::new(python_exe);
+    cmd.args(["-X", "utf8"])
+        .arg(strip_unc_prefix(&adapter))
+        .arg(compiler_py)
+        .arg("--host-list")
+        .arg(strip_unc_prefix(hostlist_txt));
+    if lib_dir.is_dir() {
+        cmd.arg("--lib-dir").arg(strip_unc_prefix(lib_dir));
+    }
+    cmd.arg("--firmware")
+        .arg(&init_clean)
+        .current_dir(root)
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+
+    let output = cmd.output().map_err(|e| CompileFailure {
+        message: format!("Custom Firmware 빌드 실행 실패 ({}): {}", python_exe, e),
+        stderr: String::new(),
+        diagnostics: Vec::new(),
+    })?;
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let diagnostics = parse_diagnostics(&stderr, root, Some(&init_clean));
+    if !output.status.success() {
+        return Err(CompileFailure {
+            message: format!(
+                "Custom Firmware 빌드 실패 (exit {})",
+                output.status.code().unwrap_or(1)
+            ),
+            stderr,
+            diagnostics,
+        });
+    }
+    Ok(stdout)
 }
 
 pub fn strip_unc_prefix(p: &Path) -> PathBuf {

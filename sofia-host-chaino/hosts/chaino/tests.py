@@ -1,4 +1,4 @@
-"""End-to-end test suite for Chaino RP2040 host v0.5.0
+"""End-to-end test suite for Chaino RP2040 host v0.6.0
 (Chaino/Hana inheritance + Pin/Adc/Pwm/Neopixel/Tone + USB board ID + S2 Virtual I2C Bus).
 
 Suites:
@@ -370,7 +370,7 @@ def test_ab_slots_tlv_and_standalone_boot():
         check(info.get('role') == 'master', f'Expected role=master, got {info}')
         check(info.get('chain_addr') == 0x40, f'Expected chain_addr=0x40, got {info}')
         legacy_info = cl.hello(ext=False)
-        check('host_id' not in legacy_info and legacy_info['fw_version'] == '0.5.0-sim',
+        check('host_id' not in legacy_info and legacy_info['fw_version'] == '0.6.0-sim',
               f'Legacy HELLO should omit TLV: {legacy_info}')
     finally:
         tx.close()
@@ -463,7 +463,7 @@ assert(isObj(h, ch.Chaino), "isObj Chaino")
 assert(h.getAddr() == 0, "local addr")
 assert(h.isLocal() == true, "isLocal")
 assert(h.who() == "Chaino_Hana", "who hana")
-assert(h.getVersion() == "0.5.0-sim", "version")
+assert(h.getVersion() == "0.6.0-sim", "version")
 assert(h.ping() == true, "ping")
 assert(h.tempC() > 20 and h.tempC() < 30, "tempC")
 
@@ -830,7 +830,7 @@ assert(emsg:contains("0x41") and emsg:contains("0x42"), 'hint missing: {emsg}')
 let s1 = hana.Hana(0x41)
 assert(s1.getAddr() == 0x41 and s1.isLocal() == false, "remote addr")
 assert(s1.who() == "Chaino_Hana", "remote who")
-assert(s1.getVersion() == "0.5.0-sim", "remote version")
+assert(s1.getVersion() == "0.6.0-sim", "remote version")
 assert(s1.ping() == true, "remote ping")
 assert(s1.tempC() == 24.5, "remote tempC")
 
@@ -3304,6 +3304,286 @@ sm.putAll({ 5, 6 }, 8000)
     print('  OK SAFE+STOP, callback OOM parity, RPC heartbeat deferral, PIO stall keepalive & CLI guidance verified!', flush=True)
 
 
+def test_chaino_v06_system_and_custom_modules():
+    print('[32/32] Testing v0.6 init.sf prelude, unified import chaino (...), custom UF2 & M/S module RPC ...', flush=True)
+    import shutil
+    import chaino_image
+
+    # 1. init.sf automatic prelude, config.sf coexistence warning/conflict, init failure abort
+    with tempfile.TemporaryDirectory(prefix='chaino-init-') as td:
+        init_sf = os.path.join(td, 'init.sf')
+        main_sf = os.path.join(td, 'main.sf')
+        cfg_sf = os.path.join(td, 'config.sf')
+        with open(init_sf, 'w', encoding='utf8') as f:
+            f.write("const HOST = 'chaino'\nprint('INIT_FIRST')\n")
+        with open(main_sf, 'w', encoding='utf8') as f:
+            f.write("print('MAIN_SECOND')\n")
+        r = subprocess.run([sys.executable, 'chaino.py', '--sim', '--board', 'hana', main_sf],
+                           cwd=HERE, capture_output=True, text=True, encoding='utf8', timeout=15)
+        check(r.returncode == 0 and 'INIT_FIRST' in r.stdout and 'MAIN_SECOND' in r.stdout
+              and r.stdout.index('INIT_FIRST') < r.stdout.index('MAIN_SECOND'),
+              f'init.sf prelude order failed: rc={r.returncode}\nOUT:{r.stdout}\nERR:{r.stderr}')
+
+        # Coexisting config.sf with same HOST emits warning and keeps init.sf precedence
+        with open(cfg_sf, 'w', encoding='utf8') as f:
+            f.write("const HOST = 'chaino'\nprint('OLD_CFG_MUST_NOT_RUN')\n")
+        r_co = subprocess.run([sys.executable, 'chaino.py', '--sim', '--board', 'hana', main_sf],
+                              cwd=HERE, capture_output=True, text=True, encoding='utf8', timeout=15)
+        check(r_co.returncode == 0 and 'init.sf takes precedence' in r_co.stderr
+              and 'OLD_CFG_MUST_NOT_RUN' not in r_co.stdout,
+              f'config.sf coexistence failed: rc={r_co.returncode}\nOUT:{r_co.stdout}\nERR:{r_co.stderr}')
+
+        # Conflicting HOST between init.sf and config.sf aborts compile
+        with open(cfg_sf, 'w', encoding='utf8') as f:
+            f.write("const HOST = 'pixel'\n")
+        r_bad = subprocess.run([sys.executable, 'chaino.py', '--sim', '--board', 'hana', main_sf],
+                               cwd=HERE, capture_output=True, text=True, encoding='utf8', timeout=15)
+        check(r_bad.returncode != 0 and 'conflicting HOST' in r_bad.stderr,
+              f'conflicting HOST not rejected: rc={r_bad.returncode}\nERR:{r_bad.stderr}')
+        os.unlink(cfg_sf)
+
+        # Init failure prevents main.sf from running
+        with open(init_sf, 'w', encoding='utf8') as f:
+            f.write("const HOST = 'chaino'\nerror('init_boom')\n")
+        r_fail = subprocess.run([sys.executable, 'chaino.py', '--sim', '--board', 'hana', main_sf],
+                                cwd=HERE, capture_output=True, text=True, encoding='utf8', timeout=15)
+        check(r_fail.returncode != 0 and 'init_boom' in r_fail.stderr and 'MAIN_SECOND' not in r_fail.stdout,
+              f'init failure did not block main.sf: rc={r_fail.returncode}\nOUT:{r_fail.stdout}\nERR:{r_fail.stderr}')
+
+    # 2. Unified `import chaino (Hana as hn, Oled, Rp2040, GRB, OLED_ON)` type identity + 3-board OLED Master
+    r_uni = run_inline("""
+import chaino as ch
+import chaino (Hana as hn, Rp2040, GRB, RGB, GRBW, RGBW, OLED_ON, OLED_OFF)
+import hana
+import oled
+
+assert(GRB == hana.GRB and RGB == hana.RGB and GRBW == hana.GRBW and RGBW == hana.RGBW)
+assert(OLED_ON == oled.ON and OLED_OFF == oled.OFF)
+let b = hn()
+assert(isObj(b, ch.Chaino) and isObj(b, hana.Hana) and isObj(b, Rp2040), "same class identity")
+b.close()
+print("UNIFIED_IDENTITY_OK")
+""", board='hana')
+    check(r_uni.returncode == 0 and 'UNIFIED_IDENTITY_OK' in r_uni.stdout,
+          f'Unified import identity failed: rc={r_uni.returncode}\nOUT:{r_uni.stdout}\nERR:{r_uni.stderr}')
+
+    bus = VirtualI2CBus()
+    s_hana = s_oled = None
+    try:
+        s_hana = chaino.SimTransport(board='hana', role='slave', addr=0x41, i2c_bus=bus.spec)
+        s_oled = chaino.SimTransport(board='oled', role='slave', addr=0x42, i2c_bus=bus.spec)
+        check(bus.wait_slave(0x41) and bus.wait_slave(0x42), 'slaves did not appear on bus')
+        r_3b = run_inline("""
+import chaino (Hana as hn, Oled)
+let lcd = Oled()
+let h = hn(0x41)
+let other = Oled(0x42)
+lcd.Text('Local', 1)
+other.Text('Remote', 1)
+let pin = h.Pin(15).setOutput(true)
+assert(pin.read() == true)
+print(lcd.who(), h.who(), other.who())
+pin.close()
+other.close()
+h.close()
+lcd.close()
+""", board='oled', env=dict(os.environ, SOFIA_SIM_I2C_BUS=bus.spec))
+        check(r_3b.returncode == 0 and 'Chaino_Oled Chaino_Hana Chaino_Oled' in r_3b.stdout,
+              f'OLED Master 3-board unified import failed: rc={r_3b.returncode}\nOUT:{r_3b.stdout}\nERR:{r_3b.stderr}')
+    finally:
+        if s_hana: s_hana.close()
+        if s_oled: s_oled.close()
+        bus.close()
+
+    # 3 & 4. Dev-mode custom module + SDK-less Custom UF2 build + Custom Master + Custom Slave + M+S coexistence + timeout recovery
+    with tempfile.TemporaryDirectory(prefix='chaino-mod-') as td:
+        mod_proj = os.path.join(td, 'motor-mod')
+        os.makedirs(mod_proj)
+        init_path = os.path.join(mod_proj, 'init.sf')
+        main_path = os.path.join(mod_proj, 'main.sf')
+        with open(init_path, 'w', encoding='utf8') as f:
+            f.write("""import chaino as ch
+
+const HOST = 'chaino'
+const MODULE = 'Motor'
+const MODULE_ID = 'test.motor'
+const VERSION = '1.0.0'
+const BOARD = 'hana'
+const EXPORTS = { 'speed', 'getDuty', 'stop', 'hang', 'tryScan' }
+
+class MotorDriver
+    let _duty = 0
+
+    func init()
+        self._duty = 0
+    end
+
+    func speed(value)
+        if value < 0 or value > 1 then error('speed out of range') end
+        self._duty = value
+        return self._duty
+    end
+
+    func getDuty()
+        return self._duty
+    end
+
+    func stop()
+        self._duty = 0
+        return 0
+    end
+
+    func hang()
+        while true do end
+    end
+
+    func tryScan()
+        return ch.scan()
+    end
+end
+""")
+        # 3. Dev-mode run (no UF2 needed yet): import chaino (Motor)
+        with open(main_path, 'w', encoding='utf8') as f:
+            f.write("""
+import chaino (Chaino, Motor)
+let m = Motor()
+assert(isObj(m, Chaino), "Motor inherits Chaino")
+assert(m.speed(0.5) == 0.5 and m.getDuty() == 0.5)
+let ok_dup, _ = pcall(func() Motor() end)
+assert(not ok_dup, "duplicate open must fail")
+assert(m.stop() == 0 and m.getDuty() == 0)
+m.close()
+let ok_closed, _ = pcall(func() m.getDuty() end)
+assert(not ok_closed, "closed device call must fail")
+let m2 = Motor()
+assert(m2.speed(0.25) == 0.25)
+m2.close()
+print("DEV_MODULE_OK")
+""")
+        r_dev = subprocess.run([sys.executable, 'chaino.py', '--sim', '--board', 'hana', main_path],
+                               cwd=HERE, capture_output=True, text=True, encoding='utf8', timeout=15)
+        check(r_dev.returncode == 0 and 'DEV_MODULE_OK' in r_dev.stdout,
+              f'Dev-mode custom module failed: rc={r_dev.returncode}\nOUT:{r_dev.stdout}\nERR:{r_dev.stderr}')
+
+        # 4. Build Custom UF2 (SDK-less) using stock sofia-chaino-hana.uf2
+        r_fw = subprocess.run([sys.executable, 'chaino.py', '--build-module', init_path],
+                              cwd=HERE, capture_output=True, text=True, encoding='utf8', timeout=15)
+        check(r_fw.returncode == 0, f'--build-module failed: rc={r_fw.returncode}\nOUT:{r_fw.stdout}\nERR:{r_fw.stderr}')
+        uf2_path = os.path.join(mod_proj, 'build', 'chaino-motor.uf2')
+        api_path = os.path.join(mod_proj, 'build', 'motor.api')
+        check(os.path.isfile(uf2_path) and os.path.isfile(api_path), 'Custom UF2 or .api missing')
+
+        flash_bytes = chaino_image.simulator_flash(open(uf2_path, 'rb').read())
+        master_flash = os.path.join(td, 'master.flash')
+        slave_flash = os.path.join(td, 'slave.flash')
+        with open(master_flash, 'wb') as f:
+            f.write(flash_bytes)
+        with open(slave_flash, 'wb') as f:
+            f.write(flash_bytes)
+
+        # 4a. Custom Master runs a brand-new app WITHOUT init.sf source (reads embedded API via RP_PKT_MODULE_API)
+        app_dir = os.path.join(td, 'user-app')
+        os.makedirs(app_dir)
+        app_sf = os.path.join(app_dir, 'main.sf')
+        with open(app_sf, 'w', encoding='utf8') as f:
+            f.write("""import chaino (Motor)
+let m = Motor()
+assert(m.speed(0.8) == 0.8 and m.getDuty() == 0.8)
+assert(m.stop() == 0)
+print("EMBEDDED_MASTER_OK")
+""")
+        tx_m = chaino.SimTransport(flash_path=master_flash, board='hana', role='master')
+        try:
+            cl = chaino.ChainoClient(tx_m)
+            hl = cl.get_hostlist()
+            dev_api = cl.module_api()
+            check('"Motor"' in dev_api and '"test.motor"' in dev_api, f'Unexpected module_api: {dev_api}')
+            sfc = chaino.compile_sf(app_sf, hl, device_api=dev_api)
+            slot = cl.upload_sfc(sfc, sfc_ver=chaino.parse_sfc_header(sfc)[0])
+            out = []
+            cl.stdout_cb = lambda t, _: out.append(t)
+            cl.run_slot(slot)
+            check(cl.monitor_until_idle(stop_on_sigint=False) == 0 and 'EMBEDDED_MASTER_OK' in ''.join(out),
+                  f'Embedded Custom Master app failed: {out}')
+        finally:
+            tx_m.close()
+
+        # 4b & 4c. Custom Motor Master + Custom Motor Slave (0x43) simultaneous local+remote,
+        #          remote RP_PKT_MODULE_API discovery, Slave role guard (tryScan), and hang timeout recovery
+        bus2 = VirtualI2CBus()
+        tx_s = tx_m2 = None
+        try:
+            tx_s = chaino.SimTransport(flash_path=slave_flash, board='hana', role='slave', addr=0x43, i2c_bus=bus2.spec)
+            check(bus2.wait_slave(0x43), 'custom motor slave did not appear')
+            tx_m2 = chaino.SimTransport(flash_path=master_flash, board='hana', role='master', i2c_bus=bus2.spec)
+            cl = chaino.ChainoClient(tx_m2)
+            hl = cl.get_hostlist()
+            local_api = cl.module_api()
+            remote_api = cl.module_api(0x43)
+            check(local_api == remote_api and '"Motor"' in remote_api,
+                  f'Remote module_api mismatch: local={local_api} remote={remote_api}')
+
+            dual_sf = os.path.join(app_dir, 'dual.sf')
+            with open(dual_sf, 'w', encoding='utf8') as f:
+                f.write("""import chaino (Motor)
+let localM = Motor()
+let other = Motor(0x43)
+assert(localM.speed(0.2) == 0.2)
+assert(other.speed(0.75) == 0.75)
+assert(localM.getDuty() == 0.2 and other.getDuty() == 0.75)
+let ok_scan, _ = pcall(func() other.tryScan() end)
+assert(not ok_scan, "slave must reject scan()")
+let ok_hang, _ = pcall(func() other.hang() end)
+assert(not ok_hang, "slave hang must time out")
+other.close()
+localM.close()
+print("DUAL_MS_AND_RECOVERY_OK")
+""")
+            sfc = chaino.compile_sf(dual_sf, hl, device_api=local_api)
+            slot = cl.upload_sfc(sfc, sfc_ver=chaino.parse_sfc_header(sfc)[0])
+            out = []
+            cl.stdout_cb = lambda t, _: out.append(t)
+            cl.run_slot(slot)
+            check(cl.monitor_until_idle(stop_on_sigint=False) == 0 and 'DUAL_MS_AND_RECOVERY_OK' in ''.join(out),
+                  f'Dual Motor M+S test failed: {out}')
+
+            # Verify Slave recovered cleanly after hang timeout by opening a fresh session from a clean Hana Master with api/motor.api
+            remote_only_dir = os.path.join(td, 'hana-client')
+            os.makedirs(os.path.join(remote_only_dir, 'api'))
+            shutil.copy2(api_path, os.path.join(remote_only_dir, 'api', 'motor.api'))
+            ro_sf = os.path.join(remote_only_dir, 'main.sf')
+            with open(ro_sf, 'w', encoding='utf8') as f:
+                f.write("""import chaino (Motor)
+let other = Motor(0x43)
+assert(other.speed(0.6) == 0.6 and other.getDuty() == 0.6)
+other.close()
+print("REMOTE_API_FILE_OK")
+""")
+            r_ro = subprocess.run([sys.executable, 'chaino.py', '--sim', '--board', 'hana', ro_sf],
+                                  cwd=HERE, env=dict(os.environ, SOFIA_SIM_I2C_BUS=bus2.spec),
+                                  capture_output=True, text=True, encoding='utf8', timeout=15)
+            check(r_ro.returncode == 0 and 'REMOTE_API_FILE_OK' in r_ro.stdout,
+                  f'Remote api/motor.api client after recovery failed: rc={r_ro.returncode}\nOUT:{r_ro.stdout}\nERR:{r_ro.stderr}')
+        finally:
+            if tx_m2: tx_m2.close()
+            if tx_s: tx_s.close()
+            bus2.close()
+
+        # 4d. Stock UF2 disables module region via 256-byte zero erase marker
+        stock_uf2 = os.path.join(HERE, 'build', 'sofia-chaino-hana.uf2')
+        stock_flash = os.path.join(td, 'stock.flash')
+        with open(stock_flash, 'wb') as f:
+            f.write(chaino_image.simulator_flash(open(stock_uf2, 'rb').read()))
+        tx_st = chaino.SimTransport(flash_path=stock_flash, board='hana', role='master')
+        try:
+            cl = chaino.ChainoClient(tx_st)
+            check(cl.module_api() == '', f'Stock UF2 must disable module region, got: {cl.module_api()!r}')
+        finally:
+            tx_st.close()
+
+    print('  OK v0.6 init.sf prelude, unified chaino imports, Custom UF2 & M/S module RPC verified!', flush=True)
+
+
 def main():
     if not os.path.isfile(SIM_PICO) or not os.path.isfile(SIM_HANA):
         print('Building PC simulators first...', flush=True)
@@ -3341,7 +3621,8 @@ def main():
     test_stopping_and_diagnostics()
     test_heartbeat_expiry()
     test_v05_hardening_followup()
-    print('\nALL 31 CHAINO TEST SUITES PASSED!', flush=True)
+    test_chaino_v06_system_and_custom_modules()
+    print('\nALL 32 CHAINO TEST SUITES PASSED!', flush=True)
 
 
 if __name__ == '__main__':

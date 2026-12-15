@@ -324,8 +324,8 @@ int main(void) {
 #endif
     rp_hal_led_restore();
 
-    /* Safety check: firmware binary must not overlap Config A (0x17E000) or Slot A */
-    if ((uintptr_t)__flash_binary_end >= (uintptr_t)(XIP_BASE + RP_CFG_A_OFFSET)) {
+    /* The immutable firmware must end before the optional driver image. */
+    if ((uintptr_t)__flash_binary_end >= (uintptr_t)(XIP_BASE + RP_MODULE_OFFSET)) {
         while (1) {
             rp_hal_led(1); sleep_ms(80);
             rp_hal_led(0); sleep_ms(80);

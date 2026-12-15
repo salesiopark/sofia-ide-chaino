@@ -22,6 +22,7 @@ pub const PKT_ERASE_SLOT: u8 = 0x0A;
 pub const PKT_BOOTSEL: u8 = 0x0B;
 pub const PKT_CHAIN_SCAN: u8 = 0x0C;
 pub const PKT_CHAIN_SET_ADDR: u8 = 0x0D;
+pub const PKT_MODULE_API: u8 = 0x0E;
 pub const PKT_ACK: u8 = 0x10;
 pub const PKT_NACK: u8 = 0x11;
 pub const PKT_STDOUT: u8 = 0x20;
@@ -454,6 +455,25 @@ impl<T: Transport> ChainoClient<T> {
             }
         }
         Ok(info)
+    }
+
+    pub fn module_api(&mut self, addr: Option<u8>) -> Result<String, String> {
+        let payload = match addr {
+            Some(a) => vec![a],
+            None => Vec::new(),
+        };
+        let seq = self.send(PKT_MODULE_API, &payload)?;
+        let (ptype, _, p) =
+            self.wait_for(&[PKT_MODULE_API, PKT_NACK], Some(seq), Duration::from_secs(3))?;
+        if ptype == PKT_NACK {
+            let msg = if p.len() > 2 {
+                String::from_utf8_lossy(&p[2..]).into_owned()
+            } else {
+                "module API unavailable".into()
+            };
+            return Err(msg);
+        }
+        Ok(String::from_utf8_lossy(&p).into_owned())
     }
 
     pub fn get_hostlist(&mut self) -> Result<String, String> {
@@ -983,5 +1003,26 @@ mod tests {
             .merge_pre_warnings(pre);
         assert_eq!(outcome.exit_code, 3);
         assert_eq!(outcome.cleanup_warnings, vec!["onExit failed=1"]);
+    }
+
+    #[test]
+    fn module_api_local_and_remote_roundtrip() {
+        let tx = MockTransport::new(|ptype, seq, payload, rx| {
+            if ptype == PKT_MODULE_API {
+                if payload.is_empty() {
+                    rx.extend(encode_frame(PKT_MODULE_API, seq, br#"{"name":"Motor"}"#));
+                } else if payload == [0x43] {
+                    rx.extend(encode_frame(PKT_MODULE_API, seq, br#"{"name":"RemoteMotor"}"#));
+                } else {
+                    let mut nack = vec![PKT_MODULE_API, 2];
+                    nack.extend_from_slice(b"module API unavailable");
+                    rx.extend(encode_frame(PKT_NACK, seq, &nack));
+                }
+            }
+        });
+        let mut client = ChainoClient::new(tx);
+        assert_eq!(client.module_api(None).unwrap(), r#"{"name":"Motor"}"#);
+        assert_eq!(client.module_api(Some(0x43)).unwrap(), r#"{"name":"RemoteMotor"}"#);
+        assert!(client.module_api(Some(0x44)).is_err());
     }
 }

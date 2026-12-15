@@ -17,6 +17,7 @@
 #define RP_FLASH_SECTOR_SIZE 4096u
 #define RP_FLASH_PAGE_SIZE   256u
 #define RP_SLOT_SIZE         (256u * 1024u)
+#define RP_MODULE_OFFSET     0x140000u
 #define RP_SLOT_A_OFFSET     (RP_FLASH_TOTAL_BYTES - 2u * RP_SLOT_SIZE)
 #define RP_SLOT_B_OFFSET     (RP_FLASH_TOTAL_BYTES - 1u * RP_SLOT_SIZE)
 #define RP_CFG_B_OFFSET      (RP_SLOT_A_OFFSET - RP_FLASH_SECTOR_SIZE)
@@ -65,7 +66,7 @@
 #define CH_PIN_STATUS_NEO    16u
 #endif
 
-#define CH_FW_VERSION "0.5.0"
+#define CH_FW_VERSION "0.6.0"
 
 /* 1.3" SPI OLED hardware constants (SPI0 @ 4 MHz SH1106 spec max, GP4/5/6/7/14) */
 #define CH_OLED_WIDTH        128u

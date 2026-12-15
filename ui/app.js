@@ -16,6 +16,7 @@
   const elFolderName = $('folder-name');
   const elTree = $('tree');
   const elBoardBody = $('board-panel-body');
+  const elLibBody = $('lib-panel-body');
   const elTabs = $('tabs');
   const elMdBar = $('md-bar');
   const elMdName = $('md-name');
@@ -71,6 +72,8 @@
   let lastDiagnostics = [];
   let cachedExamples = [];
   let cachedManuals = [];
+  let cachedLibs = []; // { name, description, importLine, source: 'project'|'bundled', path, overrides }
+  let libLoadSeq = 0;
   const menuTriggers = new Map();
   let activeSideView = 'files';
   let openMenuId = null;
@@ -1286,8 +1289,181 @@
     }
     $('view-files').hidden = viewName !== 'files';
     $('view-board').hidden = viewName !== 'board';
+    $('view-lib').hidden = viewName !== 'lib';
     if (viewName === 'board') refreshStatus(true);
+    if (viewName === 'lib') loadLibs();
     if (editor) editor.layout();
+  }
+
+  // ---------------- Library palette (Lib view) ----------------
+  // Lists lib/<name>/main.sf from the bundled Chaino lib folder and the project's own lib/.
+  // A project library replaces a bundled one of the same name (spec 7.3.1), so only the
+  // project entry is shown. Clicking a library inserts its import line at the top of the
+  // active .sf file.
+  const LIB_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+  function libDescription(comment, name) {
+    // '-- Chaino standard library: lib.neopixel (WS2812 driver ...)' -> 'WS2812 driver ...'
+    const tag = `lib.${name}`;
+    const at = comment.indexOf(tag);
+    if (at < 0) return comment;
+    const rest = comment.slice(at + tag.length).trim();
+    const paren = /^\((.*)\)$/.exec(rest);
+    if (paren) return paren[1].trim();
+    return rest.replace(/^[\s:\-—]+/, '') || comment;
+  }
+
+  function parseLibHeader(text, name) {
+    // The leading '--' comment block: first line is the description, the first
+    // 'import lib.<name> ...' usage line is the import to insert.
+    const prefix = `import lib.${name}`;
+    let description = '';
+    let importLine = '';
+    const lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const m = /^\s*--(.*)$/.exec(lines[i]);
+      if (!m) break;
+      const c = m[1].trim();
+      if (i === 0) description = libDescription(c, name);
+      if (!importLine && c.startsWith(prefix)) {
+        const rest = c.slice(prefix.length);
+        if (rest === '' || /^[\s(]/.test(rest)) importLine = c.split(/\s--/)[0].trim();
+      }
+    }
+    return { description, importLine: importLine || prefix };
+  }
+
+  async function collectLibs(dir, source) {
+    let entries;
+    try {
+      entries = await invoke('ws_read_tree', { root: dir });
+    } catch (_) {
+      return []; // no lib/ folder
+    }
+    const out = [];
+    for (const e of entries || []) {
+      if (!e.is_dir || !LIB_NAME_RE.test(e.name)) continue;
+      const main = (e.children || []).find((c) => !c.is_dir && c.name === 'main.sf');
+      if (!main) continue;
+      let text = '';
+      try {
+        text = await invoke('ws_read_file', { path: main.path });
+      } catch (_) {
+        text = '';
+      }
+      const { description, importLine } = parseLibHeader(text, e.name);
+      out.push({ name: e.name, description, importLine, source, path: main.path, overrides: false });
+    }
+    out.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+    return out;
+  }
+
+  async function loadLibs() {
+    const seq = ++libLoadSeq;
+    if (!cachedLibs.length) {
+      elLibBody.innerHTML = '';
+      const loading = document.createElement('div');
+      loading.className = 'lib-hint';
+      loading.textContent = '라이브러리 목록을 읽는 중...';
+      elLibBody.appendChild(loading);
+    }
+    const bundledDir = envInfo && envInfo.lib_dir;
+    const projectDir = workspaceRoot ? workspaceRoot.replace(/[\\/]+$/, '') + '\\lib' : null;
+    const [project, bundled] = await Promise.all([
+      projectDir ? collectLibs(projectDir, 'project') : [],
+      bundledDir ? collectLibs(bundledDir, 'bundled') : [],
+    ]);
+    if (seq !== libLoadSeq) return; // a newer load finished first
+    const projectNames = new Set(project.map((l) => l.name.toLowerCase()));
+    for (const l of project) {
+      l.overrides = bundled.some((b) => b.name.toLowerCase() === l.name.toLowerCase());
+    }
+    cachedLibs = project.concat(bundled.filter((b) => !projectNames.has(b.name.toLowerCase())));
+    renderLibSidebar();
+  }
+
+  function renderLibSidebar() {
+    elLibBody.innerHTML = '';
+    const hint = document.createElement('div');
+    hint.className = 'lib-hint';
+    hint.textContent = '누르면 열려 있는 .sf 파일의 맨 윗줄에 import 문이 추가됩니다.';
+    elLibBody.appendChild(hint);
+    if (!cachedLibs.length) {
+      const empty = document.createElement('div');
+      empty.className = 'lib-hint';
+      empty.textContent = envInfo && envInfo.lib_dir
+        ? `사용할 수 있는 라이브러리가 없습니다 (${envInfo.lib_dir})`
+        : 'Chaino 라이브러리 폴더를 찾지 못했습니다.';
+      elLibBody.appendChild(empty);
+      return;
+    }
+    const groups = [
+      ['project', '프로젝트 lib/'],
+      ['bundled', 'Chaino 기본 라이브러리'],
+    ];
+    for (const [source, label] of groups) {
+      const items = cachedLibs.filter((l) => l.source === source);
+      if (!items.length) continue;
+      const title = document.createElement('div');
+      title.className = 'example-group-title';
+      title.textContent = label;
+      elLibBody.appendChild(title);
+      for (const lib of items) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'lib-btn';
+        btn.title = `${lib.importLine}\n${lib.path}`;
+        const name = document.createElement('span');
+        name.className = 'lib-name';
+        name.textContent = lib.name;
+        if (lib.overrides) {
+          const tag = document.createElement('span');
+          tag.className = 'lib-tag';
+          tag.textContent = '기본 라이브러리 대신 사용';
+          name.appendChild(tag);
+        }
+        const code = document.createElement('span');
+        code.className = 'lib-import';
+        code.textContent = lib.importLine;
+        btn.append(name, code);
+        if (lib.description) {
+          const desc = document.createElement('span');
+          desc.className = 'lib-desc';
+          desc.textContent = lib.description;
+          btn.appendChild(desc);
+        }
+        btn.addEventListener('click', () => insertLibImport(lib));
+        elLibBody.appendChild(btn);
+      }
+    }
+  }
+
+  function insertLibImport(lib) {
+    const t = activePath ? tabs.get(activePath) : null;
+    if (!editor || !monacoApi || !t || !activePath.toLowerCase().endsWith('.sf')) {
+      setStatus('import 문을 넣을 .sf 파일을 먼저 여세요.');
+      return;
+    }
+    const model = t.model;
+    const lines = model.getLinesContent();
+    // Any existing 'import lib.<name>' (with an alias or a (names) list) counts.
+    const already = new RegExp(`^\\s*import\\s+lib\\.${lib.name}(?![\\w.])`);
+    const hit = lines.findIndex((l) => already.test(l));
+    if (hit >= 0) {
+      const ln = hit + 1;
+      editor.revealLineInCenterIfOutsideViewport(ln);
+      editor.setSelection(new monacoApi.Range(ln, 1, ln, model.getLineMaxColumn(ln)));
+      editor.focus();
+      setStatus(`이미 import되어 있습니다 (${ln}번째 줄): ${lines[hit].trim()}`);
+      return;
+    }
+    editor.pushUndoStop();
+    editor.executeEdits('chaino-lib-import', [
+      { range: new monacoApi.Range(1, 1, 1, 1), text: lib.importLine + model.getEOL() },
+    ]);
+    editor.pushUndoStop();
+    editor.focus();
+    setStatus(`import 추가 (1번째 줄): ${lib.importLine}`);
   }
 
   for (const b of document.querySelectorAll('#activitybar .ab-btn')) {
@@ -1447,7 +1623,26 @@
           return [
             { label: 'USB 연결 및 체인 상태...', action: openStatusModal },
             { label: 'Chaino 펌웨어 저장 (.uf2)...', action: () => openFlashModal() },
+            {
+              label: 'Custom Firmware 빌드 (.uf2)',
+              enabled: !!workspaceRoot,
+              action: async () => {
+                if (!(await saveAllDirty())) return;
+                showPanelTab('output');
+                appendOutput(`[chaino] Custom Firmware 빌드 시작: ${workspaceRoot}\n`, 'info');
+                try {
+                  const r = await invoke('chaino_build_firmware', { projectDir: workspaceRoot });
+                  if (r.stderr) appendOutput(`${r.stderr.trimEnd()}\n`, 'stderr');
+                  appendOutput(`[chaino] ${r.message}\n`, r.ok ? 'info' : 'stderr');
+                  if (Array.isArray(r.diagnostics)) setDiagnostics(r.diagnostics);
+                  if (r.ok) await refreshTree();
+                } catch (err) {
+                  appendOutput(`[chaino] Custom Firmware 빌드 오류: ${err}\n`, 'stderr');
+                }
+              },
+            },
             { label: '보드 & I²C 체인 패널 열기', action: () => switchSideView('board') },
+            { label: '라이브러리 패널 열기', action: () => switchSideView('lib') },
             { sep: true },
             { label: '보드 실행 중단 (STOP)', enabled: isSofia, action: stopBoard },
             {
@@ -1643,6 +1838,7 @@
   btnClearOutput.addEventListener('click', clearOutput);
   $('btn-refresh-tree').addEventListener('click', refreshTree);
   $('btn-refresh-board').addEventListener('click', () => refreshStatus(false));
+  $('btn-refresh-lib').addEventListener('click', loadLibs);
 
   btnToggleSidebar.addEventListener('click', () => {
     const show = elSidebar.hidden;

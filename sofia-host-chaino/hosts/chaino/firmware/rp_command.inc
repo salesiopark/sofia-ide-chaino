@@ -117,6 +117,31 @@ static void handle_command(const rp_Frame *cmd) {
         break;
     }
 
+    case RP_PKT_MODULE_API: {
+        /* Read-only discovery: never start or replace a device session. */
+        if (g_board_role == CH_ROLE_SLAVE || cmd->len != 1 ||
+            cmd->payload[0] < CH_I2C_ADDR_MIN || cmd->payload[0] > CH_I2C_ADDR_MAX) {
+            send_nack(cmd->type, cmd->seq, 1, "invalid module target");
+            break;
+        }
+        uint8_t data[RP_PROTO_MAX_PAYLOAD], off[2];
+        unsigned total = 0, pos = 0;
+        char err[96] = {0};
+        do {
+            ch_Frame resp;
+            rp_put_u16(off, (uint16_t)pos);
+            if (chaino_master_rpc(cmd->payload[0], CH_OP_MODULE_API, 0, off, 2,
+                                  &resp, 100u, err, sizeof err) || resp.len <= 2) break;
+            unsigned n = rp_get_u16(resp.payload);
+            if ((pos && n != total) || n > sizeof data || pos + resp.len-2 > n) break;
+            total = n;
+            memcpy(data+pos, resp.payload+2, resp.len-2);
+            pos += resp.len-2;
+        } while (pos < total);
+        if (total && pos == total) core0_post_frame(cmd->type, cmd->seq, data, (uint16_t)total);
+        else send_nack(cmd->type, cmd->seq, 2, err[0] ? err : "module API unavailable");
+        break;
+    }
     case RP_PKT_CHAIN_SCAN: {
         ch_ScanNode nodes[CH_SCAN_MAX_NODES];
         int total = 0;

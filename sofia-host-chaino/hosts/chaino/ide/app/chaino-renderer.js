@@ -500,7 +500,7 @@ function setupChaino(ide) {
     },
   }, 'examples');
 
-  ide.addProjectTemplate({ id: 'chaino', label: 'Chaino 보드 (main.sf + config.sf)', example: 'my-chaino' });
+  ide.addProjectTemplate({ id: 'chaino', label: 'Chaino 보드 (main.sf + init.sf)', example: 'my-chaino' });
   ide.addRunNote('chaino', '(Chaino 보드 Flash에 .sfc 업로드 및 실행 중. Shift+F5로 중단한다)\n');
 
   setTimeout(() => { refreshStatus(true); }, 600);

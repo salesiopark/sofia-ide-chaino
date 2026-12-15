@@ -27,6 +27,13 @@ unsigned rp_host_run_exit_hooks(sf_State *S, char *warn, size_t cap);
 void rp_host_keepalive(void);
 void rp_host_keepalive_one(void);
 void rp_runtime_sample(sf_State *S);
+void rp_module_probe(uint32_t host_hash);
+const uint8_t *rp_module_data(size_t *len);
+const uint8_t *rp_module_api(size_t *len);
+uint32_t rp_module_id(void);
+void rp_module_binding(int enable);
+int rp_module_invoke(sf_State *S, uint8_t op, const char *data, size_t len);
+int rp_is_slave(void);
 
 /* Compute the host API hash from a hostlist text (matching sofia-script/2-c sf_hostapihash). */
 uint32_t rp_host_compute_hash_from_list(const char *hostlist, size_t len);

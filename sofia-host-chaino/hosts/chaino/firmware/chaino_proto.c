@@ -501,6 +501,7 @@ void chaino_slave_init(uint8_t self_addr, const char *fw_version) {
 }
 
 void chaino_slave_reset_session(void) {
+    chaino_module_reset();
     chaino_dev_reset();
     chaino_oled_reset(1);
     g_slave_active_session = 0u;
@@ -556,6 +557,7 @@ static void slave_execute_op(const ch_Frame *req, ch_Frame *resp) {
                 rc = -1;
                 break;
             }
+            chaino_module_reset();
             chaino_dev_reset();
             chaino_oled_reset(0);
             slave_clear_cache();
@@ -597,6 +599,10 @@ static void slave_execute_op(const ch_Frame *req, ch_Frame *resp) {
         }
 
         /* ---- Pin ---- */
+        case CH_OP_MODULE_CALL:
+        case CH_OP_MODULE_API:
+            rc = chaino_module_request(req, resp, err, sizeof err);
+            break;
         case CH_OP_PIN_OPEN: {
             if (req->len < 3u) { snprintf(err, sizeof(err), "bad PIN_OPEN"); rc = -1; break; }
             rc = chaino_dev_pin_open(req->payload[0], req->payload[1], req->payload[2],
@@ -900,6 +906,23 @@ static void slave_execute_op(const ch_Frame *req, ch_Frame *resp) {
     }
 }
 
+/* A running user callback may service transport, but never another callback.
+   Keep the last completed request/response untouched for duplicate suppression. */
+void chaino_slave_poll_busy(void) {
+    uint8_t raw[CH_FRAME_SIZE];
+    ch_Frame req;
+    if (!rp_hal_i2c_slave_poll_rx(raw) || chaino_frame_decode(raw, &req) != 0) return;
+    uint8_t status = CH_ST_BUSY;
+    if (req.op == CH_OP_HEARTBEAT) {
+        uint64_t now = rp_hal_millis();
+        if (g_lease_deadline > now && req.session_id == g_slave_active_session) {
+            g_lease_deadline = now + CH_LEASE_MS;
+            status = CH_ST_OK;
+        } else status = CH_ST_SESSION_EXPIRED;
+    }
+    slave_publish_simple(req.op, status, req.session_id, req.seq, NULL);
+}
+
 void chaino_slave_poll(void) {
     if (g_lease_deadline && rp_hal_millis() >= g_lease_deadline) {
         chaino_slave_reset_session();
@@ -917,7 +940,8 @@ void chaino_slave_poll(void) {
 
     /* BUG-13: Check active session validity for device ops BEFORE consulting dedup cache,
        so an expired/ended session can never replay a stale cached response. */
-    if (req.op >= 0x10u && (req.session_id == 0u || req.session_id != g_slave_active_session)) {
+    if (req.op >= 0x10u && req.op != CH_OP_MODULE_API &&
+        (req.session_id == 0u || req.session_id != g_slave_active_session)) {
         slave_publish_simple(req.op, CH_ST_SESSION_EXPIRED, req.session_id, req.seq, NULL);
         return;
     }
@@ -958,7 +982,7 @@ void chaino_slave_poll(void) {
     chaino_frame_encode(&resp, resp_wire);
 
     /* Cache session-scoped requests (session_id != 0) for at-most-once retry replay */
-    if (req.session_id != 0u) {
+    if (req.session_id != 0u && req.session_id == g_slave_active_session) {
         memcpy(g_slave_last_req, raw, CH_FRAME_SIZE);
         memcpy(g_slave_last_resp, resp_wire, CH_FRAME_SIZE);
         g_slave_last_session = req.session_id;
