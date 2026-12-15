@@ -6,6 +6,9 @@
 #include <stdint.h>
 
 uint32_t rp2040_seed(void);
+struct sf_State;
+int rp_vm_loop_service(struct sf_State *S);
+#define SF_LOOP_SERVICE(S) rp_vm_loop_service(S)
 
 #ifndef SF_SEED
 #define SF_SEED() rp2040_seed()

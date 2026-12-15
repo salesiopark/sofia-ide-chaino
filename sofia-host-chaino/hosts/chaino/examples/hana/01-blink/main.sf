@@ -4,7 +4,7 @@ import hana
 let board = hana.Hana()
 print("Board:", board.who(), "fw:", board.getVersion())
 
-let led = board.Pin(15, hana.OUT)
+let led = board.Pin(15).setOutput()
 for _ = 1, 50 do
     led.write(true)
     sleep(500)

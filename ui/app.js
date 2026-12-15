@@ -816,6 +816,36 @@
         ['I²C 주소', addrStr],
         ['VM 풀', `${Math.round(inf.vm_pool_bytes / 1024)} KB`],
       ];
+      const d = inf.diagnostics;
+      if (d) {
+        const resources = ['-', 'Pin', 'Adc', 'Pwm', 'Neo', 'Tone', 'I²C', 'SPI', 'UART', 'PIO'];
+        const pins = d.owners.flatMap((id, pin) => id ? [`GP${pin} ${resources[id] || id}`] : []);
+        const bits = (mask) => Array.from({ length: 8 }, (_, i) => i)
+          .filter(i => mask & (1 << i)).join(', ') || '없음';
+        const bytes = n => n.toLocaleString() + ' B';
+        const reason = ['정상 종료', '실행 오류', 'STOP', '메모리 부족'];
+        const live = ['RUNNING', 'SLAVE', 'STOPPING'].includes(inf.state);
+        if (d.mem_peak || inf.state === 'SLAVE') {
+          rows.push(['진단 시점', live ? '실행 중 표본' : '최근 종료 직전']);
+          if (d.mem_peak) rows.push(
+            ['VM 사용 / 풀 최대', bytes(d.mem_used) + ' / ' + bytes(d.mem_peak)],
+            ['최대 연속 여유', bytes(d.largest_free)],
+          );
+          rows.push(
+            ['GPIO 점유', pins.join(', ') || '없음'],
+            ['PWM 슬라이스', bits(d.pwm_mask)],
+            ['PIO1 SM', bits(d.pio_mask)],
+            ['PIO1 여유', (32 - d.pio_words) + ' / 32 워드'],
+            ['누락 GPIO / UART0 / UART1', [d.pin_drops, d.uart0_drops, d.uart1_drops].join(' / ')],
+          );
+        }
+        if (d.stack0 || d.stack1) rows.push(['최대 스택 C0 / C1', bytes(d.stack0) + ' / ' + bytes(d.stack1)]);
+        rows.push(['출력 누락 / 전송 오류', bytes(d.stdout_drops) + ' / ' + d.tx_errors + '건']);
+        if (!live && (d.mem_peak || d.last_error)) rows.push(
+          ['종료 사유', reason[d.last_error] || String(d.last_error)],
+          ['정리 경고 로컬 / 원격', d.local_warnings + ' / ' + d.remote_warnings],
+        );
+      }
       for (const [k, v] of rows) {
         const ke = document.createElement('span');
         ke.className = 'k';

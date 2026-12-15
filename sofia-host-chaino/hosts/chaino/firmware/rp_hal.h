@@ -65,11 +65,7 @@
 #define CH_PIN_STATUS_NEO    16u
 #endif
 
-#if CH_HAS_LOCAL_OLED
-#define CH_FW_VERSION "0.4.2"
-#else
-#define CH_FW_VERSION "0.4.1"
-#endif
+#define CH_FW_VERSION "0.5.0"
 
 /* 1.3" SPI OLED hardware constants (SPI0 @ 4 MHz SH1106 spec max, GP4/5/6/7/14) */
 #define CH_OLED_WIDTH        128u
@@ -126,6 +122,7 @@ enum {
 /* GPIO IRQ edge bitmask (matches Pico SDK GPIO_IRQ_EDGE_FALL=0x4 / RISE=0x8) */
 #define RP_EDGE_FALL         0x04u
 #define RP_EDGE_RISE         0x08u
+#define RP_EDGE_BOTH         (RP_EDGE_RISE | RP_EDGE_FALL)
 
 /* GPIO IRQ event pushed from ISR into lock-free SPSC ring buffer */
 typedef struct rp_PinEvent {
@@ -140,8 +137,11 @@ typedef struct rp_PinEvent {
 uint64_t rp_hal_millis(void);
 uint64_t rp_hal_micros(void);
 void rp_hal_sleep_ms_step(uint32_t ms);
+void rp_hal_sleep_us_step(uint32_t us);
 void rp_hal_delay_ms_raw(uint32_t ms); /* waits real ms ignoring stop flag (used by cleanup RPC) */
 int rp_hal_stop_requested(void);
+void rp_hal_begin_exit_hooks(void *vm_state, uint32_t budget_ms);
+void rp_hal_end_exit_hooks(void);
 
 /* Board status LED / NeoPixel, M/S switch, info */
 void rp_hal_led(int on);
@@ -157,7 +157,7 @@ void rp_hal_gpio_deinit(uint32_t pin);
 int rp_hal_gpio_read(uint32_t pin);
 int rp_hal_gpio_get_out_level(uint32_t pin);
 void rp_hal_gpio_write(uint32_t pin, int value);
-int rp_hal_gpio_irq_enable(uint32_t pin, int enable);
+int rp_hal_gpio_irq_enable(uint32_t pin, uint32_t edge_mask);
 void rp_hal_gpio_set_gen(uint32_t pin, uint32_t gen);
 int rp_hal_pin_event_pop(rp_PinEvent *out);
 void rp_hal_pin_event_clear(void);
@@ -224,5 +224,116 @@ int rp_hal_flash_erase_sector(uint32_t flash_offset); /* Slot A/B sectors */
 int rp_hal_flash_program_page(uint32_t flash_offset, const uint8_t *data, size_t len);
 int rp_hal_flash_cfg_erase_sector(uint32_t flash_offset); /* Config A/B sectors ONLY (0x17E000..0x17FFFF) */
 int rp_hal_flash_cfg_program_page(uint32_t flash_offset, const uint8_t *data, size_t len);
+
+/* ---------------- User Bus Primitives HAL (I2C0, SPI0/1, UART0/1, PIO1) ---------------- */
+
+/* User I2C0 Master (i2c1 is permanently reserved for Chaino I2C chain) */
+#define RP_I2C0_MIN_HZ      10000u
+#define RP_I2C0_MAX_HZ      1000000u
+#define RP_I2C0_DEF_HZ      100000u
+#define RP_I2C0_MAX_XFER    512u
+
+int  rp_hal_user_i2c_open(uint32_t sda, uint32_t scl, uint32_t req_hz, uint32_t *out_actual_hz);
+int  rp_hal_user_i2c_set_freq(uint32_t req_hz, uint32_t *out_actual_hz);
+void rp_hal_user_i2c_close(uint32_t sda, uint32_t scl);
+/* Returns bytes transferred (>=0), CH_I2C_ERR_NACK (-1), CH_I2C_ERR_TIMEOUT (-2), CH_I2C_ERR_BUS (-3) */
+int  rp_hal_user_i2c_write(uint8_t addr, const uint8_t *data, size_t len, int nostop, uint32_t timeout_us);
+int  rp_hal_user_i2c_read(uint8_t addr, uint8_t *out, size_t len, int nostop, uint32_t timeout_us);
+int  rp_hal_user_i2c_recover(uint32_t sda, uint32_t scl, uint32_t baud_hz, uint32_t *out_actual_hz);
+
+/* User SPI0/SPI1 Master (spi0 is reserved on CH_HAS_LOCAL_OLED boards) */
+#define RP_SPI_DEF_HZ       1000000u
+#define RP_SPI_MAX_XFER     1024u
+#define RP_SPI_CHUNK_BYTES  64u
+
+uint32_t rp_hal_spi_min_hz(void);
+uint32_t rp_hal_spi_max_hz(void);
+int  rp_hal_spi_open(uint8_t inst, uint32_t sck, int32_t mosi, int32_t miso,
+                     uint32_t req_hz, uint8_t mode, uint32_t *out_actual_hz);
+int  rp_hal_spi_set_freq(uint8_t inst, uint32_t req_hz, uint32_t *out_actual_hz);
+/* Returns 0=ok, -1=error, -2=stopped */
+int  rp_hal_spi_transfer(uint8_t inst, const uint8_t *tx, uint8_t *rx, size_t len, uint8_t fill_byte);
+void rp_hal_spi_close(uint8_t inst, uint32_t sck, int32_t mosi, int32_t miso);
+
+/* User UART0/UART1 (512B lock-free SPSC RX ring per UART fed by IRQ) */
+#define RP_UART_RING_CAP    512u
+#define RP_UART_MIN_BAUD    300u
+#define RP_UART_MAX_BAUD    3000000u
+#define RP_UART_DEF_BAUD    115200u
+#define RP_UART_MAX_XFER    512u
+
+typedef struct rp_UartErrors {
+    uint32_t overflow; /* software RX ring full drops */
+    uint32_t overrun;  /* hardware OE */
+    uint32_t frame;    /* hardware FE */
+    uint32_t parity;   /* hardware PE */
+    uint32_t brk;      /* hardware BE */
+} rp_UartErrors;
+
+int    rp_hal_uart_open(uint8_t inst, int32_t tx, int32_t rx, uint32_t req_baud, uint32_t *out_actual_baud);
+int    rp_hal_uart_set_baud(uint8_t inst, uint32_t req_baud, uint32_t *out_actual_baud);
+/* Returns 0=ok, -1=timeout, -2=stopped */
+int    rp_hal_uart_write_byte_poll(uint8_t inst, uint8_t b, uint32_t timeout_ms);
+int    rp_hal_uart_tx_flush(uint8_t inst, uint32_t timeout_ms);
+size_t rp_hal_uart_rx_available(uint8_t inst);
+int    rp_hal_uart_rx_peek(uint8_t inst, size_t offset, uint8_t *out_byte);
+int    rp_hal_uart_rx_pop(uint8_t inst, uint8_t *out_byte);
+void   rp_hal_uart_rx_clear(uint8_t inst);
+void   rp_hal_uart_get_errors(uint8_t inst, rp_UartErrors *out_err, int clear);
+void   rp_hal_uart_close(uint8_t inst, int32_t tx, int32_t rx);
+
+/* User PIO1 State Machines (pio0 is reserved for built-in Neopixel/status LED) */
+#define RP_PIO_MAX_INSNS    31u  /* Pico SDK 1.5.1 UB guard: (1u << 32) is UB */
+#define RP_PIO_MAX_SLOTS    4u
+#define RP_PIO_MAX_PUTALL   512u
+#define RP_PIO_FIFO_NONE    0u
+#define RP_PIO_FIFO_TX      1u
+#define RP_PIO_FIFO_RX      2u
+
+typedef struct rp_PioConfig {
+    const uint16_t *insns;
+    uint8_t  len;             /* 1..31 */
+    uint8_t  wrap_target;     /* 0..len-1 */
+    uint8_t  wrap;            /* 0..len-1 */
+    uint8_t  entry;           /* 0..len-1 */
+    double   freq_hz;
+    int8_t   out_base;        /* -1 if unused */
+    uint8_t  out_count;
+    int8_t   set_base;        /* -1 if unused */
+    uint8_t  set_count;
+    int8_t   in_base;         /* -1 if unused */
+    uint8_t  in_count;
+    int8_t   sideset_base;    /* -1 if unused */
+    uint8_t  sideset_bits;    /* sideset pin count 0..5 */
+    uint8_t  sideset_opt;     /* 0 or 1 */
+    uint8_t  sideset_pindirs; /* 0 or 1 */
+    int8_t   jmp_pin;         /* -1 if unused */
+    uint8_t  out_shift_right;
+    uint8_t  autopull;
+    uint8_t  pull_thresh;     /* 1..32 */
+    uint8_t  in_shift_right;
+    uint8_t  autopush;
+    uint8_t  push_thresh;     /* 1..32 */
+    uint8_t  fifo_join;       /* RP_PIO_FIFO_* */
+    uint32_t out_pin_mask;    /* bitmask of pins to pio_gpio_init + set pindirs=OUT */
+} rp_PioConfig;
+
+uint32_t rp_hal_pio_sys_hz(void);
+int      rp_hal_pio_open(const rp_PioConfig *cfg, int *out_sm, uint8_t *out_offset,
+                         uint8_t *out_prog_slot, double *out_actual_hz, char *err, size_t err_cap);
+void     rp_hal_pio_start(int sm);
+void     rp_hal_pio_stop(int sm);
+void     rp_hal_pio_restart(int sm, uint8_t offset, uint8_t entry);
+int      rp_hal_pio_set_freq(int sm, double req_hz, double *out_actual_hz);
+/* Returns 0=ok, -1=timeout, -2=stopped */
+int      rp_hal_pio_put(int sm, uint32_t word, uint32_t timeout_ms);
+int      rp_hal_pio_put_all(int sm, const uint32_t *words, size_t count, uint32_t timeout_ms);
+int      rp_hal_pio_get(int sm, uint32_t *out_word, uint32_t timeout_ms);
+int      rp_hal_pio_wait_tx_empty(int sm, uint32_t timeout_ms);
+uint8_t  rp_hal_pio_tx_level(int sm);
+uint8_t  rp_hal_pio_rx_level(int sm);
+void     rp_hal_pio_clear_fifos(int sm);
+void     rp_hal_pio_exec(int sm, uint16_t insn);
+void     rp_hal_pio_close(int sm, uint8_t prog_slot, uint32_t out_pin_mask);
 
 #endif

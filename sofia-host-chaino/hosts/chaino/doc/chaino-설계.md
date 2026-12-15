@@ -51,3 +51,13 @@
   - **BUG-12:** `UPLOAD_BEGIN`은 실행 중/대기 중일 때만 정지 플래그를 올리고, `UPLOAD_BEGIN` 처리·실패·`UPLOAD_COMMIT`·`STOP` 취소 모든 경로에서 정지 플래그를 복원합니다. USB `RP_PKT_CHAIN_RESULT` 말미에 전체 발견 수를 포함해 32대 초과 시 CLI와 IDE 상태 모달에 잘림 안내를 표시합니다.
   - **BUG-13:** 슬레이브 `chaino_slave_poll()`은 장치 op(`>= 0x10`)의 활성 세션 유효성을 중복 캐시 조회보다 먼저 검사하며, `SESSION_BEGIN`/`SESSION_END`/`chaino_slave_reset_session()`에서 이전 세션 캐시를 즉시 무효화합니다.
   - **BUG-14:** 원격 슬레이브 `SESSION_END` 정리 실패 시 전용 오류 코드 `RP_ERR_CLEANUP(6)`을 전송하고, `chaino.py`는 마스터 VM 정지 성공과 원격 정리 실패를 구분하는 전용 종료 코드 `EXIT_CLEANUP_WARN(3)`을 반환합니다. `monitor_until_idle()`, 명시적 `client.stop()`, 재실행(`UPLOAD_BEGIN`) 및 IDE `Runner.stop()`(`partial: true`) / `renderer.js` 경로 모두에서 실패 노드 주소와 원격 출력 유지 가능성을 사용자에게 표시합니다.
+
+## v0.5.0 실행 수명과 호환성
+
+- 실기와 PC는 `rp_session.inc`의 명령 수신 및 INFO, `rp_command.inc`의 Core 0 명령 처리, `rp_runtime.inc`의 실행·정리 절차를 공유합니다. 각 플랫폼이 잠금, 입출력, 시간, 워치독을 제공합니다.
+- `LOADING(6) → RUNNING(1) → STOPPING(7) → IDLE/OOM/ERROR` 순으로 진행합니다. 종료 중에는 새 RUN, 스캔, 주소 변경, 슬롯 삭제에 BUSY를 반환합니다. 최종 STATUS보다 앞서 표준 출력 큐를 비웁니다.
+- 사용자 훅과 드라이버 훅은 각각 32개, 각 150 ms입니다. 이후 로컬 장치를 해제하고 원격 SESSION_END를 전송합니다. 오류 코드 6은 원격 정리 실패, 7은 종료 훅 실패나 시간 초과를 뜻합니다.
+- Chaino 빌드에서만 `SF_LOOP_SERVICE`를 사용합니다. 반복 경계 256번마다 중단 요청을 확인하고, 약 1 ms 간격으로 OLED와 최대 4개의 GPIO 이벤트를 처리합니다. 재진입을 막기 위해 콜백 안이나 종료 훅에서는 새 GPIO 콜백을 호출하지 않습니다. 콜백이 VM 프레임 배열을 늘릴 수 있어 호출 뒤 실행 프레임을 다시 읽습니다.
+- 하트비트는 Core 0에서 처리합니다. `SESSION_BEGIN`의 flags 비트 0을 양쪽에서 확인한 경우에만 500 ms 간격 하트비트와 2초 만료가 동작합니다. 하트비트는 장치 요청의 중복 제거 캐시를 덮어쓰지 않습니다.
+- 확장 INFO의 TLV 0x08은 72바이트입니다. 앞 32바이트는 VM 사용량, 풀 최대 사용량, 최대 연속 여유 공간, GPIO·UART0·UART1 누락, 출력 누락 바이트, 전송 오류(각 LE32)입니다. 이어 두 코어의 스택 사용량(각 LE16), PWM·PIO1 마스크, 사용한 명령어 수, 종료 사유, GPIO 소유자 30개, 로컬·원격 경고 수(각 1바이트)를 보냅니다. 기존 HELLO의 응답 형식은 유지합니다.
+- `chaino.onDeviceExit` 추가로 호스트 API 해시가 `0x6168239F`로 바뀌었습니다. 보드를 업데이트한 뒤 기존 소스를 다시 컴파일하고 업로드하세요.

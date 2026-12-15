@@ -16,6 +16,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Opt in on SESSION_BEGIN. Legacy masters do not send heartbeats. */
+#define CH_FLAG_LEASE         0x01u
+#define CH_HEARTBEAT_MS       500u
+#define CH_LEASE_MS           2000u
 #define CH_FRAME_SIZE         64u
 #define CH_FRAME_MAGIC        0xC1u
 #define CH_PROTO_VER          1u
@@ -55,6 +59,7 @@ enum {
     CH_OP_SESSION_BEGIN   = 0x05,
     CH_OP_SESSION_END     = 0x06,
     CH_OP_SET_ADDR        = 0x07,
+    CH_OP_HEARTBEAT       = 0x08,
 
     /* Pin */
     CH_OP_PIN_OPEN        = 0x10,

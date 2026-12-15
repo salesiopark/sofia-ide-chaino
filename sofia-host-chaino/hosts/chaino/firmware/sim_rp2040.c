@@ -189,10 +189,10 @@ int rp_hal_flash_cfg_program_page(uint32_t flash_offset, const uint8_t *data, si
 
 /* ---------------- Simulated Peripherals HAL ---------------- */
 
-static volatile uint8_t g_stop_flag = 0;
+static volatile uint8_t g_rp_stop_flag = 0;
 static volatile int g_eof = 0;
 static int g_led_state = 0;
-static uint8_t g_sim_role = CH_ROLE_MASTER;
+static uint8_t g_board_role = CH_ROLE_MASTER;
 static int g_sim_addr_override = -1;
 static uint8_t g_chain_addr = CH_I2C_ADDR_DEFAULT;
 static char g_sim_board_id_str[17] = "SIMCHAINO0000001";
@@ -266,18 +266,49 @@ static void sim_tone_check_timers(void) {
 uint32_t rp2040_seed(void) { return 0x12345678u; }
 uint64_t rp_hal_millis(void) { sim_tone_check_timers(); return plat_micros() / 1000u; }
 uint64_t rp_hal_micros(void) { sim_tone_check_timers(); return plat_micros(); }
-int rp_hal_stop_requested(void) { return g_stop_flag != 0; }
-void rp_hal_sleep_ms_step(uint32_t ms) {
-    uint64_t end = plat_micros() + (uint64_t)ms * 1000u;
-    while (!g_stop_flag && plat_micros() < end) {
+static volatile int g_sim_exit_active = 0;
+static uint64_t g_sim_exit_deadline_us = 0;
+static sf_State *g_sim_exit_vm = NULL;
+
+void rp_hal_begin_exit_hooks(void *vm_state, uint32_t budget_ms) {
+    g_sim_exit_vm = (sf_State *)vm_state;
+    g_sim_exit_deadline_us = plat_micros() + (uint64_t)budget_ms * 1000u;
+    g_sim_exit_active = 1;
+}
+
+void rp_hal_end_exit_hooks(void) {
+    g_sim_exit_active = 0;
+    g_sim_exit_vm = NULL;
+    g_sim_exit_deadline_us = 0;
+}
+
+int rp_hal_stop_requested(void) {
+    if (g_sim_exit_active) {
+        if (plat_micros() >= g_sim_exit_deadline_us) {
+            if (g_sim_exit_vm) sf_request_stop(g_sim_exit_vm);
+            return 1;
+        }
+        return 0;
+    }
+    return g_rp_stop_flag != 0;
+}
+void rp_hal_sleep_us_step(uint32_t us) {
+    uint64_t end = plat_micros() + (uint64_t)us;
+    while (!rp_hal_stop_requested() && plat_micros() < end) {
         sim_tone_check_timers();
-        uint64_t rem = end - plat_micros();
-        if (rem > 2000u)
-            plat_sleep_ms(1);
-        else
-            plat_sleep_ms(0); /* yield without 15.6ms Windows tick quantization */
+        uint64_t now = plat_micros();
+        if (now < end) {
+            uint64_t rem = end - now;
+            if (rem > 2000u)
+                plat_sleep_ms(1);
+            else if (rem > 50u)
+                plat_sleep_ms(0); /* yield without 15.6ms Windows tick quantization */
+        }
     }
     sim_tone_check_timers();
+}
+void rp_hal_sleep_ms_step(uint32_t ms) {
+    rp_hal_sleep_us_step(ms * 1000u);
 }
 
 void rp_hal_delay_ms_raw(uint32_t ms) {
@@ -295,7 +326,7 @@ void rp_hal_delay_ms_raw(uint32_t ms) {
 
 void rp_hal_led(int on) { g_led_state = on ? 1 : 0; }
 void rp_hal_led_restore(void) { g_led_state = 0; }
-int rp_hal_read_role(void) { return (int)g_sim_role; }
+int rp_hal_read_role(void) { return (int)g_board_role; }
 void rp_hal_status_rgb(uint8_t r, uint8_t g, uint8_t b) { (void)r; (void)g; (void)b; }
 double rp_hal_temp_c(void) { return 24.5; }
 void rp_hal_board_id(char out_hex[17]) { memcpy(out_hex, g_sim_board_id_str, 17); }
@@ -340,20 +371,40 @@ void rp_hal_gpio_write(uint32_t pin, int value) {
         sim_gpio_trace("WRITE", pin, (int)g_gpio_out[pin]);
     }
 }
-int rp_hal_gpio_irq_enable(uint32_t pin, int enable) {
+int rp_hal_gpio_irq_enable(uint32_t pin, uint32_t edge_mask) {
+    uint32_t mask = edge_mask & RP_EDGE_BOTH;
     if (pin >= 30u) return -1;
-    g_gpio_irq[pin] = enable ? 1u : 0u;
-    if (enable) {
+    g_gpio_irq[pin] = (uint8_t)mask;
+    if (mask != 0u) {
         const char *pulse = getenv("SOFIA_SIM_PIN_PULSE");
         if (pulse && pulse[0] && (uint32_t)atoi(pulse) == pin) {
-            uint32_t next = (g_ev_head + 1u) & 63u;
-            if (next != g_ev_tail) {
-                g_ev_ring[g_ev_head].pin = (uint8_t)pin;
-                g_ev_ring[g_ev_head].events = RP_EDGE_FALL;
-                g_ev_ring[g_ev_head].level = 0u;
-                g_ev_ring[g_ev_head].pad = 0u;
-                g_ev_ring[g_ev_head].gen = g_isr_pin_gen[pin];
-                g_ev_head = next;
+            const char *edge_env = getenv("SOFIA_SIM_PIN_EDGE");
+            uint8_t emit_events = RP_EDGE_FALL;
+            if (edge_env && strcmp(edge_env, "rise") == 0)
+                emit_events = RP_EDGE_RISE;
+            else if (edge_env && strcmp(edge_env, "both") == 0)
+                emit_events = RP_EDGE_BOTH;
+            if ((emit_events & RP_EDGE_FALL) && (mask & RP_EDGE_FALL)) {
+                uint32_t next = (g_ev_head + 1u) & 63u;
+                if (next != g_ev_tail) {
+                    g_ev_ring[g_ev_head].pin = (uint8_t)pin;
+                    g_ev_ring[g_ev_head].events = RP_EDGE_FALL;
+                    g_ev_ring[g_ev_head].level = 0u;
+                    g_ev_ring[g_ev_head].pad = 0u;
+                    g_ev_ring[g_ev_head].gen = g_isr_pin_gen[pin];
+                    g_ev_head = next;
+                } else ++g_ev_drops;
+            }
+            if ((emit_events & RP_EDGE_RISE) && (mask & RP_EDGE_RISE)) {
+                uint32_t next = (g_ev_head + 1u) & 63u;
+                if (next != g_ev_tail) {
+                    g_ev_ring[g_ev_head].pin = (uint8_t)pin;
+                    g_ev_ring[g_ev_head].events = RP_EDGE_RISE;
+                    g_ev_ring[g_ev_head].level = 1u;
+                    g_ev_ring[g_ev_head].pad = 0u;
+                    g_ev_ring[g_ev_head].gen = g_isr_pin_gen[pin];
+                    g_ev_head = next;
+                } else ++g_ev_drops;
             }
         }
     }
@@ -911,59 +962,496 @@ void rp_hal_oled_hw_set_rotation(int rot180) { (void)rot180; }
 void rp_hal_oled_hw_send_page(uint8_t page, const uint8_t data[128]) { (void)page; (void)data; }
 #endif
 
-/* ---------------- Dual-core Shared State ---------------- */
+/* ---------------- Virtual User Bus HAL (I2C0, SPI0/1, UART0/1, PIO1) ---------------- */
 
-static uint8_t g_vm_arena[RP_VM_POOL_BYTES];
-static rp_Pool g_vm_pool;
-static char g_hostlist_cache[RP_HOSTLIST_CAP];
-static size_t g_hostlist_len = 0;
-static uint32_t g_host_api_hash = 0;
-static char g_board_id[17];
+/* Virtual I2C0: 512B register EEPROM at 0x50 + WHO_AM_I sensor at 0x68 */
+static uint8_t  g_sim_i2c0_open = 0;
+static uint32_t g_sim_i2c0_hz = RP_I2C0_DEF_HZ;
+static uint8_t  g_sim_i2c0_eeprom[512];
+static uint16_t g_sim_i2c0_reg = 0;
+static int      g_sim_i2c0_fault_armed = 0;
 
-static volatile uint8_t g_board_state = RP_STATE_IDLE;
-static volatile uint32_t g_stop_epoch = 0;
-static volatile uint32_t g_run_start_epoch = 0;
-static volatile uint8_t g_run_has_epoch = 0;
-static volatile uint8_t g_run_pending = 0;
-static volatile int8_t g_active_slot = -1;
-static volatile uint32_t g_last_mem_used = 0;
-static volatile uint32_t g_last_mem_peak = 0;
-static sf_State *volatile g_active_vm = NULL;
-
-static rp_TxRing g_stdout_ring;
-static rp_CmdQueue g_cmd_queue;
-static rp_UploadCtx g_upload;
-
-static void vm_set_active(sf_State *S) {
-    vm_lock();
-    g_active_vm = S;
-    if (S != NULL && (g_stop_flag || (g_run_has_epoch && g_stop_epoch != g_run_start_epoch))) {
-        g_stop_flag = 1;
-        sf_request_stop(S);
-    }
-    vm_unlock();
+int rp_hal_user_i2c_open(uint32_t sda, uint32_t scl, uint32_t req_hz, uint32_t *out_actual_hz) {
+    (void)sda; (void)scl;
+    g_sim_i2c0_open = 1;
+    g_sim_i2c0_hz = req_hz;
+    g_sim_i2c0_reg = 0;
+    for (size_t i = 0; i < sizeof(g_sim_i2c0_eeprom); i++) g_sim_i2c0_eeprom[i] = (uint8_t)(i & 0xFFu);
+    const char *flt = getenv("SOFIA_SIM_I2C0_FAULT");
+    g_sim_i2c0_fault_armed = (flt && flt[0]) ? 1 : 0;
+    if (out_actual_hz) *out_actual_hz = g_sim_i2c0_hz;
+    return CH_I2C_OK;
 }
 
-static void vm_trigger_stop_locked(int force_flag) {
-    vm_lock();
-    g_stop_epoch++;
-    if (force_flag || g_board_state == RP_STATE_RUNNING || g_run_pending) {
-        g_stop_flag = 1;
-        if (g_active_vm != NULL)
-            sf_request_stop(g_active_vm);
-    }
-    vm_unlock();
+int rp_hal_user_i2c_set_freq(uint32_t req_hz, uint32_t *out_actual_hz) {
+    if (!g_sim_i2c0_open) return CH_I2C_ERR_BUS;
+    g_sim_i2c0_hz = req_hz;
+    if (out_actual_hz) *out_actual_hz = g_sim_i2c0_hz;
+    return CH_I2C_OK;
 }
 
-static void vm_clear_stop_idle_locked(void) {
-    vm_lock();
-    if (!g_eof && (!g_run_pending || (g_run_has_epoch && g_stop_epoch == g_run_start_epoch))) {
-        g_stop_flag = 0;
-    }
-    vm_unlock();
+void rp_hal_user_i2c_close(uint32_t sda, uint32_t scl) {
+    (void)sda; (void)scl;
+    g_sim_i2c0_open = 0;
 }
 
-static void send_frame_now(uint8_t type, uint8_t seq, const uint8_t *payload, uint16_t len) {
+int rp_hal_user_i2c_write(uint8_t addr, const uint8_t *data, size_t len, int nostop, uint32_t timeout_us) {
+    (void)nostop; (void)timeout_us;
+    if (!g_sim_i2c0_open) return CH_I2C_ERR_BUS;
+    if (g_sim_i2c0_fault_armed) {
+        const char *flt = getenv("SOFIA_SIM_I2C0_FAULT");
+        g_sim_i2c0_fault_armed = 0;
+        if (flt && strcmp(flt, "timeout") == 0) return CH_I2C_ERR_TIMEOUT;
+        if (flt && strcmp(flt, "partial") == 0) return (len > 1u) ? (int)(len / 2u) : 0;
+    }
+    if (addr == 0x50u) {
+        if (len >= 1u) {
+            g_sim_i2c0_reg = data[0];
+            for (size_t i = 1u; i < len; i++) {
+                g_sim_i2c0_eeprom[(g_sim_i2c0_reg + (i - 1u)) & 511u] = data[i];
+            }
+        }
+        return (int)len;
+    }
+    if (addr == 0x68u) {
+        if (len >= 1u) g_sim_i2c0_reg = data[0];
+        return (int)len;
+    }
+    return CH_I2C_ERR_NACK;
+}
+
+int rp_hal_user_i2c_read(uint8_t addr, uint8_t *out, size_t len, int nostop, uint32_t timeout_us) {
+    (void)nostop; (void)timeout_us;
+    if (!g_sim_i2c0_open) return CH_I2C_ERR_BUS;
+    if (addr == 0x50u) {
+        for (size_t i = 0; i < len; i++) {
+            out[i] = g_sim_i2c0_eeprom[(g_sim_i2c0_reg + i) & 511u];
+        }
+        g_sim_i2c0_reg = (uint16_t)((g_sim_i2c0_reg + len) & 511u);
+        return (int)len;
+    }
+    if (addr == 0x68u) {
+        for (size_t i = 0; i < len; i++) {
+            out[i] = ((g_sim_i2c0_reg + i) == 0x75u) ? 0x68u : 0x00u;
+        }
+        return (int)len;
+    }
+    return CH_I2C_ERR_NACK;
+}
+
+int rp_hal_user_i2c_recover(uint32_t sda, uint32_t scl, uint32_t baud_hz, uint32_t *out_actual_hz) {
+    (void)sda; (void)scl;
+    g_sim_i2c0_hz = baud_hz;
+    if (out_actual_hz) *out_actual_hz = g_sim_i2c0_hz;
+    return CH_I2C_OK;
+}
+
+/* Virtual SPI0/SPI1: loopback + RP2040 125MHz divider bounds */
+static uint8_t  g_sim_spi_open[2];
+static uint32_t g_sim_spi_hz[2];
+
+uint32_t rp_hal_spi_min_hz(void) { return 2000u; }
+uint32_t rp_hal_spi_max_hz(void) { return 25000000u; }
+
+int rp_hal_spi_open(uint8_t inst, uint32_t sck, int32_t mosi, int32_t miso,
+                    uint32_t req_hz, uint8_t mode, uint32_t *out_actual_hz) {
+    (void)sck; (void)mosi; (void)miso;
+    if (inst > 1u || mode > 3u) return -1;
+    g_sim_spi_open[inst] = 1;
+    g_sim_spi_hz[inst] = req_hz;
+    if (out_actual_hz) *out_actual_hz = req_hz;
+    return 0;
+}
+
+int rp_hal_spi_set_freq(uint8_t inst, uint32_t req_hz, uint32_t *out_actual_hz) {
+    if (inst > 1u || !g_sim_spi_open[inst]) return -1;
+    g_sim_spi_hz[inst] = req_hz;
+    if (out_actual_hz) *out_actual_hz = req_hz;
+    return 0;
+}
+
+int rp_hal_spi_transfer(uint8_t inst, const uint8_t *tx, uint8_t *rx, size_t len, uint8_t fill_byte) {
+    if (inst > 1u || !g_sim_spi_open[inst]) return -1;
+    size_t off = 0;
+    while (off < len) {
+        if (rp_hal_stop_requested()) return -2;
+        size_t chunk = len - off;
+        if (chunk > RP_SPI_CHUNK_BYTES) chunk = RP_SPI_CHUNK_BYTES;
+        if (rx) {
+            if (tx) memcpy(rx + off, tx + off, chunk);
+            else memset(rx + off, fill_byte, chunk);
+        }
+        off += chunk;
+    }
+    return 0;
+}
+
+void rp_hal_spi_close(uint8_t inst, uint32_t sck, int32_t mosi, int32_t miso) {
+    (void)sck; (void)mosi; (void)miso;
+    if (inst <= 1u) g_sim_spi_open[inst] = 0;
+}
+
+/* Virtual UART0/UART1: 512B RX ring buffer with TX->RX loopback */
+typedef struct SimUartState {
+    uint8_t  open;
+    uint32_t baud;
+    int32_t  rx_pin;
+    uint8_t  buf[RP_UART_RING_CAP];
+    uint32_t head;
+    uint32_t tail;
+    rp_UartErrors err;
+} SimUartState;
+
+static SimUartState g_sim_uart[2];
+
+int rp_hal_uart_open(uint8_t inst, int32_t tx, int32_t rx, uint32_t req_baud, uint32_t *out_actual_baud) {
+    (void)tx;
+    if (inst > 1u) return -1;
+    memset(&g_sim_uart[inst], 0, sizeof g_sim_uart[inst]);
+    g_sim_uart[inst].open = 1;
+    g_sim_uart[inst].baud = req_baud;
+    g_sim_uart[inst].rx_pin = rx;
+    if (out_actual_baud) *out_actual_baud = req_baud;
+    return 0;
+}
+
+int rp_hal_uart_set_baud(uint8_t inst, uint32_t req_baud, uint32_t *out_actual_baud) {
+    if (inst > 1u || !g_sim_uart[inst].open) return -1;
+    g_sim_uart[inst].baud = req_baud;
+    if (out_actual_baud) *out_actual_baud = req_baud;
+    return 0;
+}
+
+int rp_hal_uart_write_byte_poll(uint8_t inst, uint8_t b, uint32_t timeout_ms) {
+    (void)timeout_ms;
+    if (inst > 1u || !g_sim_uart[inst].open) return -1;
+    if (rp_hal_stop_requested()) return -2;
+    SimUartState *u = &g_sim_uart[inst];
+    if (u->rx_pin >= 0) {
+        uint32_t next = (u->head + 1u) & (RP_UART_RING_CAP - 1u);
+        if (next == u->tail) {
+            u->err.overflow++;
+        } else {
+            u->buf[u->head] = b;
+            u->head = next;
+        }
+    }
+    return 0;
+}
+
+int rp_hal_uart_tx_flush(uint8_t inst, uint32_t timeout_ms) {
+    (void)timeout_ms;
+    if (inst > 1u || !g_sim_uart[inst].open) return -1;
+    if (rp_hal_stop_requested()) return -2;
+    return 0;
+}
+
+size_t rp_hal_uart_rx_available(uint8_t inst) {
+    if (inst > 1u || !g_sim_uart[inst].open) return 0u;
+    return (size_t)((g_sim_uart[inst].head - g_sim_uart[inst].tail) & (RP_UART_RING_CAP - 1u));
+}
+
+int rp_hal_uart_rx_peek(uint8_t inst, size_t offset, uint8_t *out_byte) {
+    if (inst > 1u || !g_sim_uart[inst].open || !out_byte) return 0;
+    size_t avail = rp_hal_uart_rx_available(inst);
+    if (offset >= avail) return 0;
+    uint32_t idx = (g_sim_uart[inst].tail + (uint32_t)offset) & (RP_UART_RING_CAP - 1u);
+    *out_byte = g_sim_uart[inst].buf[idx];
+    return 1;
+}
+
+int rp_hal_uart_rx_pop(uint8_t inst, uint8_t *out_byte) {
+    if (inst > 1u || !g_sim_uart[inst].open || !out_byte) return 0;
+    SimUartState *u = &g_sim_uart[inst];
+    if (u->tail == u->head) return 0;
+    *out_byte = u->buf[u->tail];
+    u->tail = (u->tail + 1u) & (RP_UART_RING_CAP - 1u);
+    return 1;
+}
+
+void rp_hal_uart_rx_clear(uint8_t inst) {
+    if (inst <= 1u) g_sim_uart[inst].tail = g_sim_uart[inst].head;
+}
+
+void rp_hal_uart_get_errors(uint8_t inst, rp_UartErrors *out_err, int clear) {
+    if (inst > 1u || !out_err) return;
+    *out_err = g_sim_uart[inst].err;
+    if (clear) memset(&g_sim_uart[inst].err, 0, sizeof g_sim_uart[inst].err);
+}
+
+void rp_hal_uart_close(uint8_t inst, int32_t tx, int32_t rx) {
+    (void)tx; (void)rx;
+    if (inst <= 1u) memset(&g_sim_uart[inst], 0, sizeof g_sim_uart[inst]);
+}
+
+/* Virtual PIO1: 4 SMs, 32-word instruction memory allocator + dedup + FIFO simulation */
+typedef struct SimPioProg {
+    uint8_t  active;
+    uint8_t  len;
+    uint8_t  offset;
+    uint8_t  refcount;
+    uint16_t insns[RP_PIO_MAX_INSNS];
+} SimPioProg;
+
+typedef struct SimPioSm {
+    uint8_t  claimed;
+    uint8_t  running;
+    uint8_t  fifo_join;
+    uint8_t  tx_cap;
+    uint8_t  rx_cap;
+    uint8_t  tx_head, tx_tail, tx_cnt;
+    uint8_t  rx_head, rx_tail, rx_cnt;
+    uint32_t tx_fifo[8];
+    uint32_t rx_fifo[8];
+    double   actual_hz;
+} SimPioSm;
+
+static SimPioProg g_sim_pio_progs[RP_PIO_MAX_SLOTS];
+static SimPioSm   g_sim_pio_sms[RP_PIO_MAX_SLOTS];
+static uint32_t   g_sim_pio_imem_mask = 0u; /* 32-bit occupancy bitmask */
+
+static void sim_pio_trace(const char *fmt, ...) {
+    const char *path = getenv("SOFIA_SIM_PIO_TRACE");
+    if (!path || !path[0]) return;
+    FILE *f = fopen(path, "a");
+    if (!f) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fputc('\n', f);
+    fclose(f);
+}
+
+uint32_t rp_hal_pio_sys_hz(void) { return 125000000u; }
+
+static int sim_pio_calc_hz(double req_hz, double *out_actual) {
+    uint32_t sys = rp_hal_pio_sys_hz();
+    double min_hz = (double)sys / 65536.0;
+    if (req_hz < min_hz || req_hz > (double)sys) return -1;
+    uint64_t div256 = (uint64_t)(((double)sys / req_hz) * 256.0 + 0.5);
+    if (div256 < 256u) div256 = 256u;
+    if (div256 > 65536ull * 256ull) div256 = 65536ull * 256ull;
+    if (out_actual) *out_actual = ((double)sys * 256.0) / (double)div256;
+    return 0;
+}
+
+int rp_hal_pio_open(const rp_PioConfig *cfg, int *out_sm, uint8_t *out_offset,
+                    uint8_t *out_prog_slot, double *out_actual_hz, char *err, size_t err_cap) {
+    if (!cfg || !cfg->insns || cfg->len < 1u || cfg->len > RP_PIO_MAX_INSNS) {
+        if (err && err_cap) snprintf(err, err_cap, "PIO program length must be 1..%u", (unsigned)RP_PIO_MAX_INSNS);
+        return -1;
+    }
+    double actual_hz = 0.0;
+    if (sim_pio_calc_hz(cfg->freq_hz, &actual_hz) != 0) {
+        if (err && err_cap) snprintf(err, err_cap, "PIO frequency out of hardware range");
+        return -1;
+    }
+    int sm = -1;
+    for (int i = 0; i < (int)RP_PIO_MAX_SLOTS; i++) {
+        if (!g_sim_pio_sms[i].claimed) { sm = i; break; }
+    }
+    if (sm < 0) {
+        if (err && err_cap) snprintf(err, err_cap, "no free PIO1 state machine available (max 4)");
+        return -1;
+    }
+
+    int pslot = -1;
+    for (int i = 0; i < (int)RP_PIO_MAX_SLOTS; i++) {
+        if (g_sim_pio_progs[i].active && g_sim_pio_progs[i].len == cfg->len &&
+            memcmp(g_sim_pio_progs[i].insns, cfg->insns, (size_t)cfg->len * sizeof(uint16_t)) == 0) {
+            pslot = i;
+            g_sim_pio_progs[i].refcount++;
+            break;
+        }
+    }
+    if (pslot < 0) {
+        for (int i = 0; i < (int)RP_PIO_MAX_SLOTS; i++) {
+            if (!g_sim_pio_progs[i].active) { pslot = i; break; }
+        }
+        if (pslot < 0) {
+            if (err && err_cap) snprintf(err, err_cap, "no free PIO1 program slot");
+            return -1;
+        }
+        uint32_t need_mask = (1u << cfg->len) - 1u;
+        int found_off = -1;
+        for (int off = 32 - (int)cfg->len; off >= 0; off--) {
+            if ((g_sim_pio_imem_mask & (need_mask << (uint32_t)off)) == 0u) {
+                found_off = off;
+                break;
+            }
+        }
+        if (found_off < 0) {
+            if (err && err_cap) snprintf(err, err_cap, "insufficient PIO1 instruction memory (32-word limit)");
+            return -1;
+        }
+        g_sim_pio_imem_mask |= (need_mask << (uint32_t)found_off);
+        g_sim_pio_progs[pslot].active = 1;
+        g_sim_pio_progs[pslot].len = cfg->len;
+        g_sim_pio_progs[pslot].offset = (uint8_t)found_off;
+        g_sim_pio_progs[pslot].refcount = 1;
+        memcpy(g_sim_pio_progs[pslot].insns, cfg->insns, (size_t)cfg->len * sizeof(uint16_t));
+    }
+
+    SimPioSm *s = &g_sim_pio_sms[sm];
+    memset(s, 0, sizeof *s);
+    s->claimed = 1;
+    s->running = 0;
+    s->fifo_join = cfg->fifo_join;
+    s->tx_cap = (cfg->fifo_join == RP_PIO_FIFO_TX) ? 8u : (cfg->fifo_join == RP_PIO_FIFO_RX ? 0u : 4u);
+    s->rx_cap = (cfg->fifo_join == RP_PIO_FIFO_RX) ? 8u : (cfg->fifo_join == RP_PIO_FIFO_TX ? 0u : 4u);
+    s->actual_hz = actual_hz;
+
+    if (out_sm) *out_sm = sm;
+    if (out_offset) *out_offset = g_sim_pio_progs[pslot].offset;
+    if (out_prog_slot) *out_prog_slot = (uint8_t)pslot;
+    if (out_actual_hz) *out_actual_hz = actual_hz;
+    return 0;
+}
+
+static void sim_pio_drain_tx(SimPioSm *s, int sm) {
+    while (s->running && s->tx_cnt > 0u) {
+        uint32_t w = s->tx_fifo[s->tx_tail];
+        s->tx_tail = (uint8_t)((s->tx_tail + 1u) & 7u);
+        s->tx_cnt--;
+        sim_pio_trace("SM%d TX 0x%08X", sm, (unsigned)w);
+        if (s->fifo_join == RP_PIO_FIFO_NONE && s->rx_cnt < s->rx_cap) {
+            s->rx_fifo[s->rx_head] = w;
+            s->rx_head = (uint8_t)((s->rx_head + 1u) & 7u);
+            s->rx_cnt++;
+        }
+    }
+}
+
+void rp_hal_pio_start(int sm) {
+    if (sm >= 0 && sm < (int)RP_PIO_MAX_SLOTS && g_sim_pio_sms[sm].claimed) {
+        g_sim_pio_sms[sm].running = 1;
+        sim_pio_drain_tx(&g_sim_pio_sms[sm], sm);
+    }
+}
+
+void rp_hal_pio_stop(int sm) {
+    if (sm >= 0 && sm < (int)RP_PIO_MAX_SLOTS) g_sim_pio_sms[sm].running = 0;
+}
+
+void rp_hal_pio_restart(int sm, uint8_t offset, uint8_t entry) {
+    (void)offset; (void)entry;
+    rp_hal_pio_clear_fifos(sm);
+}
+
+int rp_hal_pio_set_freq(int sm, double req_hz, double *out_actual_hz) {
+    if (sm < 0 || sm >= (int)RP_PIO_MAX_SLOTS || !g_sim_pio_sms[sm].claimed) return -1;
+    double actual = 0.0;
+    if (sim_pio_calc_hz(req_hz, &actual) != 0) return -1;
+    g_sim_pio_sms[sm].actual_hz = actual;
+    if (out_actual_hz) *out_actual_hz = actual;
+    return 0;
+}
+
+int rp_hal_pio_put(int sm, uint32_t word, uint32_t timeout_ms) {
+    if (sm < 0 || sm >= (int)RP_PIO_MAX_SLOTS || !g_sim_pio_sms[sm].claimed) return -1;
+    SimPioSm *s = &g_sim_pio_sms[sm];
+    uint64_t deadline = rp_hal_millis() + (uint64_t)timeout_ms;
+    while (s->tx_cnt >= s->tx_cap) {
+        if (rp_hal_stop_requested()) return -2;
+        if (timeout_ms >= 500u) rp_host_keepalive();
+        if (rp_hal_millis() >= deadline) return -1;
+        rp_hal_sleep_ms_step(1u);
+    }
+    s->tx_fifo[s->tx_head] = word;
+    s->tx_head = (uint8_t)((s->tx_head + 1u) & 7u);
+    s->tx_cnt++;
+    sim_pio_drain_tx(s, sm);
+    return 0;
+}
+
+int rp_hal_pio_put_all(int sm, const uint32_t *words, size_t count, uint32_t timeout_ms) {
+    for (size_t i = 0; i < count; i++) {
+        int rc = rp_hal_pio_put(sm, words[i], timeout_ms);
+        if (rc != 0) return rc;
+    }
+    return 0;
+}
+
+int rp_hal_pio_get(int sm, uint32_t *out_word, uint32_t timeout_ms) {
+    if (sm < 0 || sm >= (int)RP_PIO_MAX_SLOTS || !g_sim_pio_sms[sm].claimed || !out_word) return -1;
+    SimPioSm *s = &g_sim_pio_sms[sm];
+    uint64_t deadline = rp_hal_millis() + (uint64_t)timeout_ms;
+    while (s->rx_cnt == 0u) {
+        if (rp_hal_stop_requested()) return -2;
+        if (timeout_ms >= 500u) rp_host_keepalive();
+        if (rp_hal_millis() >= deadline) return -1;
+        rp_hal_sleep_ms_step(1u);
+    }
+    *out_word = s->rx_fifo[s->rx_tail];
+    s->rx_tail = (uint8_t)((s->rx_tail + 1u) & 7u);
+    s->rx_cnt--;
+    return 0;
+}
+
+int rp_hal_pio_wait_tx_empty(int sm, uint32_t timeout_ms) {
+    if (sm < 0 || sm >= (int)RP_PIO_MAX_SLOTS || !g_sim_pio_sms[sm].claimed) return -1;
+    SimPioSm *s = &g_sim_pio_sms[sm];
+    uint64_t deadline = rp_hal_millis() + (uint64_t)timeout_ms;
+    while (s->tx_cnt > 0u) {
+        if (rp_hal_stop_requested()) return -2;
+        if (timeout_ms >= 500u) rp_host_keepalive();
+        if (rp_hal_millis() >= deadline) return -1;
+        rp_hal_sleep_ms_step(1u);
+    }
+    return 0;
+}
+
+uint8_t rp_hal_pio_tx_level(int sm) {
+    return (sm >= 0 && sm < (int)RP_PIO_MAX_SLOTS) ? g_sim_pio_sms[sm].tx_cnt : 0u;
+}
+
+uint8_t rp_hal_pio_rx_level(int sm) {
+    return (sm >= 0 && sm < (int)RP_PIO_MAX_SLOTS) ? g_sim_pio_sms[sm].rx_cnt : 0u;
+}
+
+void rp_hal_pio_clear_fifos(int sm) {
+    if (sm >= 0 && sm < (int)RP_PIO_MAX_SLOTS) {
+        g_sim_pio_sms[sm].tx_head = g_sim_pio_sms[sm].tx_tail = g_sim_pio_sms[sm].tx_cnt = 0;
+        g_sim_pio_sms[sm].rx_head = g_sim_pio_sms[sm].rx_tail = g_sim_pio_sms[sm].rx_cnt = 0;
+    }
+}
+
+void rp_hal_pio_exec(int sm, uint16_t insn) {
+    if (sm >= 0 && sm < (int)RP_PIO_MAX_SLOTS && g_sim_pio_sms[sm].claimed) {
+        sim_pio_trace("SM%d EXEC 0x%04X", sm, (unsigned)insn);
+    }
+}
+
+void rp_hal_pio_close(int sm, uint8_t prog_slot, uint32_t out_pin_mask) {
+    (void)out_pin_mask;
+    if (sm >= 0 && sm < (int)RP_PIO_MAX_SLOTS) {
+        memset(&g_sim_pio_sms[sm], 0, sizeof g_sim_pio_sms[sm]);
+    }
+    if (prog_slot < RP_PIO_MAX_SLOTS && g_sim_pio_progs[prog_slot].active) {
+        if (g_sim_pio_progs[prog_slot].refcount > 0u) g_sim_pio_progs[prog_slot].refcount--;
+        if (g_sim_pio_progs[prog_slot].refcount == 0u) {
+            uint32_t mask = (1u << g_sim_pio_progs[prog_slot].len) - 1u;
+            g_sim_pio_imem_mask &= ~(mask << g_sim_pio_progs[prog_slot].offset);
+            memset(&g_sim_pio_progs[prog_slot], 0, sizeof g_sim_pio_progs[prog_slot]);
+        }
+    }
+}
+
+/* PC transport and platform adapters */
+static uint32_t vm_enter(void) { vm_lock(); return 0; }
+static void vm_leave(uint32_t key) { (void)key; vm_unlock(); }
+static uint32_t platform_ms(void) { return (uint32_t)(plat_micros() / 1000u); }
+static int platform_eof(void) { return g_eof; }
+static uint16_t platform_stack_used(int core) { (void)core; return 0; }
+static uint32_t platform_fault(int index) { (void)index; return 0; }
+static void platform_start(void) {}
+static void platform_finish(uint8_t kind, uint32_t ms) { (void)kind; (void)ms; }
+static void core1_send_hostlist(uint8_t seq);
+static void core1_send_frame(uint8_t type, uint8_t seq, const uint8_t *payload, uint16_t len);
+#include "rp_session.inc"
+
+static void core1_send_frame(uint8_t type, uint8_t seq, const uint8_t *payload, uint16_t len) {
     uint8_t wire[RP_PROTO_COBS_MAX];
     size_t wlen = rp_frame_encode(type, seq, payload, len, wire);
     tx_lock();
@@ -972,63 +1460,14 @@ static void send_frame_now(uint8_t type, uint8_t seq, const uint8_t *payload, ui
     tx_unlock();
 }
 
+static rp_CmdQueue g_resp_queue;
 static void flush_stdout_ring(void) {
-    uint8_t buf[RP_PROTO_MAX_PAYLOAD];
-    int had_drop = 0;
-    size_t n = rp_txring_read(&g_stdout_ring, buf + 1, sizeof(buf) - 1, &had_drop);
-    if (n > 0) {
-        buf[0] = (uint8_t)(had_drop ? 1u : 0u);
-        send_frame_now(RP_PKT_STDOUT, 0, buf, (uint16_t)(1u + n));
-    }
+    rp_Frame frame;
+    while (rp_output_next(&g_resp_queue, &g_stdout_ring, 1, &frame))
+        core1_send_frame(frame.type, frame.seq, frame.payload, frame.len);
 }
 
-static size_t sim_append_tlv_str(uint8_t *buf, size_t pos, size_t cap, uint8_t tag, const char *s) {
-    size_t n = strlen(s);
-    if (pos + 2u + n > cap) return pos;
-    buf[pos++] = tag;
-    buf[pos++] = (uint8_t)n;
-    memcpy(buf + pos, s, n);
-    return pos + n;
-}
-
-static size_t sim_append_tlv_u8(uint8_t *buf, size_t pos, size_t cap, uint8_t tag, uint8_t v) {
-    if (pos + 3u > cap) return pos;
-    buf[pos++] = tag;
-    buf[pos++] = 1u;
-    buf[pos++] = v;
-    return pos;
-}
-
-static void send_info(uint8_t seq, uint8_t hello_flags) {
-    uint8_t p[160];
-    size_t vlen = strlen(RP_FW_VERSION);
-    rp_put_u16(p + 0, RP_SFC_FORMAT_VER);
-    p[2] = g_board_state;
-    p[3] = (uint8_t)g_active_slot;
-    rp_put_u32(p + 4, RP_VM_POOL_BYTES);
-    rp_put_u32(p + 8, RP_MAX_LOADABLE_SFC);
-    rp_put_u32(p + 12, RP_SLOT_MAX_SFC);
-    rp_put_u32(p + 16, g_host_api_hash);
-    rp_put_u32(p + 20, 0);
-    rp_put_u32(p + 24, 0);
-    memcpy(p + 28, g_board_id, 16);
-    memcpy(p + 44, RP_FW_VERSION, vlen);
-    size_t pos = 44u + vlen;
-
-    if ((hello_flags & RP_HELLO_FLAG_INFO_EXT) != 0u && pos < sizeof(p)) {
-        p[pos++] = 0x00u;
-        pos = sim_append_tlv_str(p, pos, sizeof(p), 0x01u, "chaino");
-        pos = sim_append_tlv_str(p, pos, sizeof(p), 0x02u, "rp2040");
-        pos = sim_append_tlv_str(p, pos, sizeof(p), 0x03u, CH_BOARD_NAME);
-        pos = sim_append_tlv_u8(p, pos, sizeof(p),  0x04u, 2u);
-        pos = sim_append_tlv_u8(p, pos, sizeof(p),  0x05u, g_sim_role);
-        pos = sim_append_tlv_u8(p, pos, sizeof(p),  0x06u, g_chain_addr);
-        pos = sim_append_tlv_u8(p, pos, sizeof(p),  0x07u, rp_cfg_get_saved_addr());
-    }
-    send_frame_now(RP_PKT_INFO, seq, p, (uint16_t)pos);
-}
-
-static void send_hostlist(uint8_t seq) {
+static void core1_send_hostlist(uint8_t seq) {
     size_t off = 0;
     const size_t chunk_max = RP_PROTO_MAX_PAYLOAD - 4u;
     while (off < g_hostlist_len) {
@@ -1038,44 +1477,9 @@ static void send_hostlist(uint8_t seq) {
         rp_put_u16(p + 0, (uint16_t)off);
         rp_put_u16(p + 2, (uint16_t)g_hostlist_len);
         memcpy(p + 4, g_hostlist_cache + off, take);
-        send_frame_now(RP_PKT_HOSTLIST_CHUNK, seq, p, (uint16_t)(4u + take));
+        core1_send_frame(RP_PKT_HOSTLIST_CHUNK, seq, p, (uint16_t)(4u + take));
         off += take;
     }
-}
-
-static void send_ack(uint8_t req_type, uint8_t seq, uint8_t code) {
-    uint8_t p[2] = { req_type, code };
-    send_frame_now(RP_PKT_ACK, seq, p, 2);
-}
-
-static void send_nack(uint8_t req_type, uint8_t seq, uint8_t code, const char *msg) {
-    uint8_t p[160];
-    size_t mlen = msg != NULL ? strlen(msg) : 0;
-    if (mlen > sizeof(p) - 2) mlen = sizeof(p) - 2;
-    p[0] = req_type;
-    p[1] = code;
-    if (mlen > 0) memcpy(p + 2, msg, mlen);
-    send_frame_now(RP_PKT_NACK, seq, p, (uint16_t)(2u + mlen));
-}
-
-static void send_status(uint8_t state, int8_t slot, const char *msg) {
-    uint8_t p[160];
-    size_t mlen = msg != NULL ? strlen(msg) : 0;
-    if (mlen > sizeof(p) - 10) mlen = sizeof(p) - 10;
-    p[0] = state;
-    p[1] = (uint8_t)slot;
-    rp_put_u32(p + 2, g_last_mem_used);
-    rp_put_u32(p + 6, g_last_mem_peak);
-    if (mlen > 0) memcpy(p + 10, msg, mlen);
-    send_frame_now(RP_PKT_STATUS, 0, p, (uint16_t)(10u + mlen));
-}
-
-static void send_error(uint8_t kind, const char *msg, size_t mlen) {
-    uint8_t p[RP_PROTO_MAX_PAYLOAD];
-    if (mlen > sizeof(p) - 1) mlen = sizeof(p) - 1;
-    p[0] = kind;
-    if (mlen > 0 && msg != NULL) memcpy(p + 1, msg, mlen);
-    send_frame_now(RP_PKT_ERROR, 0, p, (uint16_t)(1u + mlen));
 }
 
 /* ---------------- Core 1 thread: COBS RX over stdin ---------------- */
@@ -1088,34 +1492,7 @@ static void core1_rx_loop(void) {
     while ((ch = fgetc(stdin)) != EOF) {
         if (rp_rx_feed(&rx, (uint8_t)ch, &frame) != 1)
             continue;
-        if (frame.type == RP_PKT_HELLO) {
-            uint8_t flags = (frame.len >= 1) ? frame.payload[0] : 0u;
-            send_info(frame.seq, flags);
-        } else if (frame.type == RP_PKT_GET_HOSTLIST) {
-            send_hostlist(frame.seq);
-        } else if (frame.type == RP_PKT_STOP) {
-            vm_trigger_stop_locked(1);
-            while (!rp_cmdq_push(&g_cmd_queue, &frame))
-                plat_sleep_ms(1);
-        } else if ((g_board_state == RP_STATE_RUNNING || g_run_pending) &&
-                   (frame.type == RP_PKT_CHAIN_SCAN ||
-                    frame.type == RP_PKT_CHAIN_SET_ADDR ||
-                    frame.type == RP_PKT_ERASE_SLOT ||
-                    frame.type == RP_PKT_RUN)) {
-            send_nack(frame.type, frame.seq, 0xFBu, "board is busy running a program; stop it first");
-        } else {
-            if (frame.type == RP_PKT_RUN && g_sim_role != CH_ROLE_SLAVE) {
-                vm_lock();
-                g_run_start_epoch = g_stop_epoch;
-                g_run_has_epoch = 1;
-                g_run_pending = 1;
-                vm_unlock();
-            } else if (frame.type == RP_PKT_UPLOAD_BEGIN || frame.type == RP_PKT_BOOTSEL) {
-                vm_trigger_stop_locked(0);
-            }
-            while (!rp_cmdq_push(&g_cmd_queue, &frame))
-                plat_sleep_ms(1);
-        }
+        receive_command(&frame);
     }
     g_eof = 1;
     vm_trigger_stop_locked(1);
@@ -1131,7 +1508,7 @@ static void *core1_thread(void *arg) { (void)arg; core1_rx_loop(); return NULL; 
 
 static int g_standalone_mode = 0;
 
-static void sim_write_cb(void *ud, const char *s, size_t n) {
+static void vm_write_cb(void *ud, const char *s, size_t n) {
     (void)ud;
     if (g_standalone_mode) {
         fwrite(s, 1, n, stdout);
@@ -1142,303 +1519,17 @@ static void sim_write_cb(void *ud, const char *s, size_t n) {
     }
 }
 
-static int run_slot(const rp_SlotInfo *slot) {
-    sf_State *S;
-    int rc;
-
-    vm_lock();
-    if (g_run_has_epoch && g_stop_epoch != g_run_start_epoch) {
-        g_stop_flag = 1;
-    } else if (!g_eof) {
-        g_stop_flag = 0;
-    }
-    g_active_slot = (int8_t)slot->slot_index;
-    g_board_state = RP_STATE_RUNNING;
-    vm_unlock();
-
-    rp_host_reset();
-    rp_pool_init(&g_vm_pool, g_vm_arena, sizeof g_vm_arena);
-    S = sf_newstate(rp_alloc_cb, &g_vm_pool);
-    if (S == NULL) {
-        vm_lock();
-        g_board_state = RP_STATE_OOM;
-        g_run_pending = 0;
-        g_run_has_epoch = 0;
-        if (!g_eof) g_stop_flag = 0;
-        vm_unlock();
-        if (!g_standalone_mode) send_error(RP_ERR_LOAD_OOM, "failed to allocate VM state", 27);
-        return 1;
-    }
-
-    sf_setwrite(S, sim_write_cb, NULL);
-    if (rp_host_register(S) != SF_OK) {
-        sf_close(S);
-        vm_lock();
-        g_board_state = RP_STATE_ERROR;
-        g_run_pending = 0;
-        g_run_has_epoch = 0;
-        if (!g_eof) g_stop_flag = 0;
-        vm_unlock();
-        return 1;
-    }
-
-    vm_set_active(S);
-    if (!g_standalone_mode)
-        send_status(RP_STATE_RUNNING, g_active_slot, "running");
-
-    /* BUG-09: sf_runbytecode() clears S->stop_req on entry, so if STOP already arrived
-       while RUN was queued or initializing, short-circuit immediately without running bytecode. */
-    int pre_stopped = 0;
-    vm_lock();
-    if (g_stop_flag || (g_run_has_epoch && g_stop_epoch != g_run_start_epoch)) {
-        g_stop_flag = 1;
-        pre_stopped = 1;
-    }
-    vm_unlock();
-
-    rc = pre_stopped ? SF_ERROR : sf_runbytecode(S, slot->xip_body, slot->hdr.sfc_size);
+static void core0_post_frame(uint8_t type, uint8_t seq, const uint8_t *data, uint16_t len) {
+    rp_Frame frame = { .type = type, .seq = seq, .len = len };
+    memcpy(frame.payload, data, len);
+    if (!rp_cmdq_push(&g_resp_queue, &frame)) ++g_post_errors;
     flush_stdout_ring();
-
-    g_last_mem_used = (uint32_t)sf_memused(S);
-    g_last_mem_peak = (uint32_t)g_vm_pool.peak;
-    vm_set_active(NULL);
-
-    uint8_t final_state = RP_STATE_IDLE;
-    const char *status_msg = "finished";
-    uint8_t err_kind = 0;
-    char err_copy[192];
-    size_t err_len = 0;
-    err_copy[0] = '\0';
-
-    if (rc == SF_OK && !pre_stopped) {
-        final_state = RP_STATE_IDLE;
-        status_msg = "finished";
-    } else if (pre_stopped || sf_stopped(S)) {
-        final_state = RP_STATE_IDLE;
-        err_kind = RP_ERR_STOPPED;
-        snprintf(err_copy, sizeof(err_copy), "program stopped by host");
-        err_len = strlen(err_copy);
-        status_msg = "stopped";
-    } else {
-        size_t elen = 0;
-        const char *emsg = sf_errormsg(S, &elen);
-        err_kind = (strstr(emsg, "not enough memory") != NULL) ? RP_ERR_LOAD_OOM : RP_ERR_RUNTIME;
-        final_state = (err_kind == RP_ERR_LOAD_OOM) ? RP_STATE_OOM : RP_STATE_ERROR;
-        err_len = elen >= sizeof(err_copy) ? sizeof(err_copy) - 1u : elen;
-        if (err_len > 0) memcpy(err_copy, emsg, err_len);
-        err_copy[err_len] = '\0';
-        status_msg = "error";
-    }
-
-    g_board_state = final_state;
-    sf_close(S);
-
-    char cleanup_warn[128];
-    if (rp_host_reset_ex(cleanup_warn, sizeof(cleanup_warn)) > 0 && cleanup_warn[0]) {
-        if (g_standalone_mode) fprintf(stderr, "%s\n", cleanup_warn);
-        else send_error(RP_ERR_CLEANUP, cleanup_warn, strlen(cleanup_warn));
-    }
-    if (err_kind != 0) {
-        if (g_standalone_mode) fprintf(stderr, "ERROR: %s\n", err_copy);
-        else send_error(err_kind, err_copy, err_len);
-    }
-    vm_lock();
-    g_run_pending = 0;
-    g_run_has_epoch = 0;
-    if (!g_eof) g_stop_flag = 0;
-    vm_unlock();
-    if (!g_standalone_mode) {
-        send_status(final_state, g_active_slot, status_msg);
-    }
-    return rc == SF_OK ? 0 : 1;
 }
-
-static void handle_command(const rp_Frame *cmd) {
-    if (g_sim_role == CH_ROLE_SLAVE) {
-        if (cmd->type == RP_PKT_UPLOAD_BEGIN || cmd->type == RP_PKT_UPLOAD_CHUNK ||
-            cmd->type == RP_PKT_UPLOAD_COMMIT || cmd->type == RP_PKT_RUN ||
-            cmd->type == RP_PKT_ERASE_SLOT || cmd->type == RP_PKT_CHAIN_SCAN) {
-            send_nack(cmd->type, cmd->seq, 0x10u,
-                      "board is in SLAVE mode; switch M/S to M and reset");
-            return;
-        }
-    }
-
-    switch (cmd->type) {
-    case RP_PKT_STOP:
-        vm_clear_stop_idle_locked();
-        if (g_sim_role == CH_ROLE_SLAVE) {
-            chaino_slave_reset_session();
-            chaino_oled_flush(rp_hal_micros());
-        } else {
-            g_board_state = RP_STATE_IDLE;
-        }
-        send_ack(RP_PKT_STOP, cmd->seq, 0);
-        break;
-
-    case RP_PKT_UPLOAD_BEGIN: {
-        uint32_t sfc_size, sfc_crc;
-        uint16_t sfc_ver, flags;
-        int rc;
-        vm_clear_stop_idle_locked();
-        if (cmd->len < 12) {
-            send_nack(RP_PKT_UPLOAD_BEGIN, cmd->seq, 1, "bad payload length");
-            break;
-        }
-        sfc_size = rp_get_u32(cmd->payload + 0);
-        sfc_crc  = rp_get_u32(cmd->payload + 4);
-        sfc_ver  = rp_get_u16(cmd->payload + 8);
-        flags    = rp_get_u16(cmd->payload + 10);
-        if (sfc_size > RP_MAX_LOADABLE_SFC) {
-            send_nack(RP_PKT_UPLOAD_BEGIN, cmd->seq, 2, "sfc exceeds max_loadable_sfc_bytes");
-            break;
-        }
-        rc = rp_upload_begin(&g_upload, sfc_size, sfc_crc, sfc_ver, flags, g_host_api_hash);
-        if (rc != 0)
-            send_nack(RP_PKT_UPLOAD_BEGIN, cmd->seq, (uint8_t)(-rc), "upload begin rejected");
-        else
-            send_ack(RP_PKT_UPLOAD_BEGIN, cmd->seq, (uint8_t)g_upload.target_slot);
-        break;
-    }
-
-    case RP_PKT_UPLOAD_CHUNK: {
-        uint32_t off;
-        int rc;
-        if (cmd->len < 4) {
-            vm_clear_stop_idle_locked();
-            send_nack(RP_PKT_UPLOAD_CHUNK, cmd->seq, 1, "short chunk");
-            break;
-        }
-        off = rp_get_u32(cmd->payload + 0);
-        rc = rp_upload_chunk(&g_upload, off, cmd->payload + 4, (size_t)(cmd->len - 4u));
-        if (rc != 0) {
-            vm_clear_stop_idle_locked();
-            send_nack(RP_PKT_UPLOAD_CHUNK, cmd->seq, (uint8_t)(-rc), "chunk write failed");
-        } else {
-            send_ack(RP_PKT_UPLOAD_CHUNK, cmd->seq, 0);
-        }
-        break;
-    }
-
-    case RP_PKT_UPLOAD_COMMIT: {
-        rp_SlotInfo info;
-        int rc = rp_upload_commit(&g_upload, &info);
-        vm_clear_stop_idle_locked();
-        if (rc != 0) {
-            send_nack(RP_PKT_UPLOAD_COMMIT, cmd->seq, (uint8_t)(-rc), "commit/CRC verify failed");
-        } else {
-            g_active_slot = (int8_t)info.slot_index;
-            send_ack(RP_PKT_UPLOAD_COMMIT, cmd->seq, (uint8_t)info.slot_index);
-        }
-        break;
-    }
-
-    case RP_PKT_RUN: {
-        rp_SlotInfo slot;
-        int8_t req = (cmd->len >= 1) ? (int8_t)cmd->payload[0] : -1;
-        int ok = (req == 0 || req == 1)
-                 ? rp_flash_validate_slot(req, g_host_api_hash, &slot)
-                 : rp_flash_find_best_slot(g_host_api_hash, &slot);
-        if (!ok) {
-            vm_lock();
-            g_run_pending = 0;
-            g_run_has_epoch = 0;
-            vm_unlock();
-            send_nack(RP_PKT_RUN, cmd->seq, 1, "no valid bytecode slot");
-            break;
-        }
-        g_board_state = RP_STATE_RUNNING;
-        send_ack(RP_PKT_RUN, cmd->seq, (uint8_t)slot.slot_index);
-        run_slot(&slot);
-        break;
-    }
-
-    case RP_PKT_ERASE_SLOT: {
-        int8_t req = (cmd->len >= 1) ? (int8_t)cmd->payload[0] : -1;
-        int rc = 0;
-        if (req == -1) {
-            rc |= rp_flash_erase_slot(0);
-            rc |= rp_flash_erase_slot(1);
-        } else {
-            rc = rp_flash_erase_slot(req);
-        }
-        if (rc != 0)
-            send_nack(RP_PKT_ERASE_SLOT, cmd->seq, 1, "erase failed");
-        else
-            send_ack(RP_PKT_ERASE_SLOT, cmd->seq, 0);
-        break;
-    }
-
-    case RP_PKT_CHAIN_SCAN: {
-        ch_ScanNode nodes[CH_SCAN_MAX_NODES];
-        int total = 0;
-        int n = chaino_master_scan(nodes, (int)CH_SCAN_MAX_NODES, &total);
-        uint8_t p[RP_PROTO_MAX_PAYLOAD];
-        size_t pos = 1;
-        uint8_t emitted = 0;
-        for (int i = 0; i < n; i++) {
-            size_t wlen = strlen(nodes[i].who);
-            if (wlen > 31u) wlen = 31u;
-            if (pos + 2u + wlen + 1u > sizeof(p)) break;
-            p[pos++] = nodes[i].addr;
-            p[pos++] = (uint8_t)wlen;
-            memcpy(p + pos, nodes[i].who, wlen);
-            pos += wlen;
-            emitted++;
-        }
-        p[0] = emitted;
-        p[pos++] = (uint8_t)(total > 255 ? 255 : total);
-        send_frame_now(RP_PKT_CHAIN_RESULT, cmd->seq, p, (uint16_t)pos);
-        break;
-    }
-
-    case RP_PKT_CHAIN_SET_ADDR: {
-        if (cmd->len < 2) {
-            send_nack(RP_PKT_CHAIN_SET_ADDR, cmd->seq, 1, "bad payload length");
-            break;
-        }
-        uint8_t target = cmd->payload[0];
-        uint8_t new_addr = cmd->payload[1];
-        if (new_addr < CH_I2C_ADDR_MIN || new_addr > CH_I2C_ADDR_MAX) {
-            send_nack(RP_PKT_CHAIN_SET_ADDR, cmd->seq, 2, "address out of range (0x08..0x77)");
-            break;
-        }
-        if (target == 0u) {
-            if (rp_cfg_save_addr(new_addr) != 0) {
-                send_nack(RP_PKT_CHAIN_SET_ADDR, cmd->seq, 3, "flash config save failed");
-            } else {
-                /* BUG-08: active g_chain_addr remains unchanged until reboot; TLV 0x07 reports saved addr */
-                send_ack(RP_PKT_CHAIN_SET_ADDR, cmd->seq, new_addr);
-            }
-        } else {
-            if (target < CH_I2C_ADDR_MIN || target > CH_I2C_ADDR_MAX) {
-                send_nack(RP_PKT_CHAIN_SET_ADDR, cmd->seq, 2,
-                          "target address out of range (0 or 0x08..0x77)");
-                break;
-            }
-            if (g_sim_role == CH_ROLE_SLAVE) {
-                send_nack(RP_PKT_CHAIN_SET_ADDR, cmd->seq, 0x10u,
-                          "slave can only set its own address (target=0)");
-                break;
-            }
-            uint8_t pl[1] = { new_addr };
-            ch_Frame resp;
-            char err[128];
-            if (chaino_master_rpc(target, CH_OP_SET_ADDR, 0u, pl, 1, &resp, 500u,
-                                  err, sizeof(err)) != 0) {
-                send_nack(RP_PKT_CHAIN_SET_ADDR, cmd->seq, 4, err);
-            } else {
-                send_ack(RP_PKT_CHAIN_SET_ADDR, cmd->seq, new_addr);
-            }
-        }
-        break;
-    }
-
-    default:
-        send_nack(cmd->type, cmd->seq, 0xFFu, "unknown command");
-        break;
-    }
+#include "rp_runtime.inc"
+static void platform_bootsel(uint8_t seq) {
+    send_nack(RP_PKT_BOOTSEL, seq, 0xFFu, "BOOTSEL requires hardware");
 }
+#include "rp_command.inc"
 
 int main(int argc, char **argv) {
     const char *flash_file = NULL;
@@ -1453,8 +1544,8 @@ int main(int argc, char **argv) {
             g_standalone_mode = 1;
         } else if (strcmp(argv[i], "--role") == 0 && i + 1 < argc) {
             const char *r = argv[++i];
-            if (strcmp(r, "slave") == 0) g_sim_role = CH_ROLE_SLAVE;
-            else g_sim_role = CH_ROLE_MASTER;
+            if (strcmp(r, "slave") == 0) g_board_role = CH_ROLE_SLAVE;
+            else g_board_role = CH_ROLE_MASTER;
         } else if (strcmp(argv[i], "--addr") == 0 && i + 1 < argc) {
             g_sim_addr_override = (int)strtol(argv[++i], NULL, 0);
         } else if (strcmp(argv[i], "--i2c-bus") == 0 && i + 1 < argc) {
@@ -1472,6 +1563,7 @@ int main(int argc, char **argv) {
 
     rp_txring_init(&g_stdout_ring);
     rp_cmdq_init(&g_cmd_queue);
+    rp_cmdq_init(&g_resp_queue);
     rp_hal_board_id(g_board_id);
 
     rp_pool_init(&g_vm_pool, g_vm_arena, sizeof g_vm_arena);
@@ -1484,7 +1576,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    if (g_sim_role == CH_ROLE_SLAVE) {
+    if (g_board_role == CH_ROLE_SLAVE) {
         g_board_state = RP_STATE_SLAVE;
         chaino_oled_boot_init(g_chain_addr, 1);
         chaino_slave_init(g_chain_addr, RP_FW_VERSION);
@@ -1511,15 +1603,16 @@ int main(int argc, char **argv) {
         pthread_create(&th, NULL, core1_thread, NULL);
 #endif
         while (!g_eof) {
-            if (g_sim_role == CH_ROLE_SLAVE) {
+            if (g_board_role == CH_ROLE_SLAVE) {
                 chaino_slave_poll();
+                rp_runtime_sample(NULL);
                 chaino_oled_service(rp_hal_micros());
             }
             sim_tone_check_timers();
             rp_Frame cmd;
             if (rp_cmdq_pop(&g_cmd_queue, &cmd))
                 handle_command(&cmd);
-            else if (g_sim_role != CH_ROLE_SLAVE)
+            else if (g_board_role != CH_ROLE_SLAVE)
                 plat_sleep_ms(2);
         }
 #ifdef _WIN32

@@ -33,6 +33,7 @@ pub const HELLO_FLAG_INFO_EXT: u8 = 0x01;
 pub const SLOT_FLAG_AUTORUN: u16 = 1;
 pub const CHUNK_DATA_MAX: usize = 480;
 pub const ERR_CLEANUP: u8 = 6;
+pub const ERR_LOCAL_CLEANUP: u8 = 7;
 
 pub fn state_name(code: u8) -> String {
     match code {
@@ -42,6 +43,8 @@ pub fn state_name(code: u8) -> String {
         3 => "ERROR".into(),
         4 => "SAFE".into(),
         5 => "SLAVE".into(),
+        6 => "LOADING".into(),
+        7 => "STOPPING".into(),
         other => other.to_string(),
     }
 }
@@ -54,12 +57,62 @@ pub fn err_name(code: u8) -> String {
         4 => "HARDFAULT".into(),
         5 => "UPLOAD_ERROR".into(),
         6 => "REMOTE_CLEANUP_FAILED".into(),
+        7 => "LOCAL_CLEANUP_FAILED".into(),
         other => format!("ERR({})", other),
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Diagnostics {
+    pub mem_used: u32,
+    pub mem_peak: u32,
+    pub largest_free: u32,
+    pub pin_drops: u32,
+    pub uart0_drops: u32,
+    pub uart1_drops: u32,
+    pub stdout_drops: u32,
+    pub tx_errors: u32,
+    pub stack0: u16,
+    pub stack1: u16,
+    pub pwm_mask: u8,
+    pub pio_mask: u8,
+    pub pio_words: u8,
+    pub last_error: u8,
+    pub owners: Vec<u8>,
+    pub local_warnings: u8,
+    pub remote_warnings: u8,
+}
+
+impl Diagnostics {
+    fn parse(d: &[u8]) -> Option<Self> {
+        if d.len() < 72 { return None; }
+        let word = |i: usize| u32::from_le_bytes([d[i], d[i+1], d[i+2], d[i+3]]);
+        Some(Self {
+            mem_used: word(0),
+            mem_peak: word(4),
+            largest_free: word(8),
+            pin_drops: word(12),
+            uart0_drops: word(16),
+            uart1_drops: word(20),
+            stdout_drops: word(24),
+            tx_errors: word(28),
+            stack0: u16::from_le_bytes([d[32], d[33]]),
+            stack1: u16::from_le_bytes([d[34], d[35]]),
+            pwm_mask: d[36],
+            pio_mask: d[37],
+            pio_words: d[38],
+            last_error: d[39],
+            owners: d[40..70].to_vec(),
+            local_warnings: d[70],
+            remote_warnings: d[71],
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BoardInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<Diagnostics>,
     pub sfc_format_ver: u16,
     pub state: String,
     pub active_slot: i8,
@@ -130,6 +183,7 @@ pub fn parse_info_payload(p: &[u8], port: Option<String>) -> Result<BoardInfo, S
     let board_id = String::from_utf8_lossy(&p[28..44]).into_owned();
 
     let tail = &p[44..];
+    let mut diagnostics = None;
     let mut host_id = None;
     let mut chip = None;
     let mut board = None;
@@ -145,6 +199,7 @@ pub fn parse_info_payload(p: &[u8], port: Option<String>) -> Result<BoardInfo, S
         let ext = &tail[nul + 1..];
         let mut pos = 0usize;
         let mut ok_tlv = true;
+        let mut t_diag = None;
         let mut t_host_id = None;
         let mut t_chip = None;
         let mut t_board = None;
@@ -177,10 +232,12 @@ pub fn parse_info_payload(p: &[u8], port: Option<String>) -> Result<BoardInfo, S
                 }
                 0x06 if tlen >= 1 => t_chain_addr = Some(val[0]),
                 0x07 if tlen >= 1 => t_saved_addr = Some(val[0]),
+                0x08 => t_diag = Diagnostics::parse(val),
                 _ => {}
             }
         }
         if ok_tlv {
+            diagnostics = t_diag;
             host_id = t_host_id;
             chip = t_chip;
             board = t_board;
@@ -201,6 +258,7 @@ pub fn parse_info_payload(p: &[u8], port: Option<String>) -> Result<BoardInfo, S
     };
 
     Ok(BoardInfo {
+        diagnostics,
         sfc_format_ver,
         state: state_name(state_code),
         active_slot,
@@ -326,7 +384,7 @@ impl<T: Transport> ChainoClient<T> {
             let err_code = payload[0];
             let kind = err_name(err_code);
             let message = String::from_utf8_lossy(&payload[1..]).into_owned();
-            if err_code == ERR_CLEANUP {
+            if matches!(err_code, ERR_CLEANUP | ERR_LOCAL_CLEANUP) {
                 self.cleanup_warnings.push(message.clone());
             }
             if let Some(f) = cb.as_mut() {
@@ -743,6 +801,23 @@ impl<T: Transport> ChainoClient<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_tlv_is_optional_and_bounded() {
+        let mut p = vec![0; 45];
+        p[2] = 7;
+        assert!(parse_info_payload(&p, None).unwrap().diagnostics.is_none());
+        p.extend_from_slice(&[8, 72]);
+        p.resize(119, 0);
+        p[47 + 40 + 15] = 3;
+        p[47 + 70] = 1;
+        let info = parse_info_payload(&p, None).unwrap();
+        assert_eq!(info.state, "STOPPING");
+        let d = info.diagnostics.unwrap();
+        assert_eq!((d.owners[15], d.local_warnings), (3, 1));
+        p.pop();
+        assert!(parse_info_payload(&p, None).unwrap().diagnostics.is_none());
+    }
 
     #[test]
     fn parse_info_with_tlv() {

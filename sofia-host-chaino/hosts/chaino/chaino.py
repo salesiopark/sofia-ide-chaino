@@ -58,8 +58,9 @@ PKT_CHAIN_RESULT   = 0x23
 
 HELLO_FLAG_INFO_EXT = 0x01
 
-STATE_NAMES = {0: 'IDLE', 1: 'RUNNING', 2: 'OOM', 3: 'ERROR', 4: 'SAFE', 5: 'SLAVE'}
+STATE_NAMES = {0: 'IDLE', 1: 'RUNNING', 2: 'OOM', 3: 'ERROR', 4: 'SAFE', 5: 'SLAVE', 6: 'LOADING', 7: 'STOPPING'}
 ERR_CLEANUP = 6
+ERR_LOCAL_CLEANUP = 7
 EXIT_CLEANUP_WARN = 3
 ERR_NAMES = {
     1: 'RUNTIME_ERROR',
@@ -68,6 +69,7 @@ ERR_NAMES = {
     4: 'HARDFAULT',
     5: 'UPLOAD_ERROR',
     6: 'REMOTE_CLEANUP_FAILED',
+    7: 'LOCAL_CLEANUP_FAILED',
 }
 
 SLOT_FLAG_AUTORUN = 1
@@ -94,6 +96,7 @@ SIM_EXE = os.path.join(HERE, 'build', 'sim_chaino' + _EXE)
 SIM_HANA_EXE = os.path.join(HERE, 'build', 'sim_chaino_hana' + _EXE)
 SIM_OLED_EXE = os.path.join(HERE, 'build', 'sim_chaino_oled' + _EXE)
 DEFAULT_HOSTLIST = os.path.join(HERE, 'hostlist.txt')
+DEFAULT_LIB_DIR = os.path.join(HERE, 'lib')
 DEFAULT_UF2_HANA = os.path.join(HERE, 'build', 'sofia-chaino-hana.uf2')
 DEFAULT_UF2_OLED = os.path.join(HERE, 'build', 'sofia-chaino-oled.uf2')
 DEFAULT_UF2_PICO = os.path.join(HERE, 'build', 'sofia-chaino-pico.uf2')
@@ -223,6 +226,13 @@ def parse_info_payload(p: bytes, port: str = None) -> dict:
             elif tag == 0x07 and tlen >= 1:
                 parsed['saved_addr'] = val[0]
                 parsed['saved_addr_hex'] = f'0x{val[0]:02X}'
+            elif tag == 0x08 and tlen >= 72:
+                fields = ('mem_used', 'mem_peak', 'largest_free', 'pin_drops',
+                          'uart0_drops', 'uart1_drops', 'stdout_drops', 'tx_errors',
+                          'stack0', 'stack1', 'pwm_mask', 'pio_mask', 'pio_words', 'last_error')
+                diag = dict(zip(fields, struct.unpack_from('<8I2H4B', val)))
+                diag.update(owners=list(val[40:70]), local_warnings=val[70], remote_warnings=val[71])
+                parsed['diagnostics'] = diag
         if ok_tlv:
             tlv_fields = parsed
     else:
@@ -1021,13 +1031,13 @@ class Rp2040Client:
             err_code = payload[0]
             kind = ERR_NAMES.get(err_code, f'ERR({err_code})')
             msg = payload[1:].decode('utf-8', errors='replace')
-            if err_code == ERR_CLEANUP:
+            if err_code in (ERR_CLEANUP, ERR_LOCAL_CLEANUP):
                 self.cleanup_warnings.append(msg)
             if self.error_cb:
                 self.error_cb(kind, msg)
             elif err_code == ERR_CLEANUP:
                 print(
-                    f'[chaino {kind}] {msg} — 해당 슬레이브의 원격 출력이 유지되고 있을 수 있습니다. '
+                    f'[chaino {kind}] {msg} — 일부 장치의 출력이 유지될 수 있습니다. '
                     f'케이블 연결을 확인하거나 슬레이브를 리셋해 주세요.',
                     file=sys.stderr, flush=True,
                 )
@@ -1193,7 +1203,7 @@ class Rp2040Client:
         """Stream STDOUT/ERROR/STATUS until board leaves RUNNING state.
         If interrupted (SIGINT or IDE graceful-stop stdin line), ensures PKT_STOP is sent
         and verifies both final STATUS and seq-matching PKT_ACK(PKT_STOP); returns 1 on timeout/NACK,
-        or EXIT_CLEANUP_WARN (3) if the master VM stopped/exited cleanly but remote slave cleanup failed."""
+        or EXIT_CLEANUP_WARN (3) if the master VM stopped/exited cleanly but local or remote cleanup failed."""
         self.cleanup_warnings.clear()
         done = {
             'flag': False,
@@ -1322,7 +1332,10 @@ def compile_sf(sf_path: str, hostlist_text: str) -> bytes:
     with open(hl_path, 'w', encoding='utf-8', newline='\n') as f:
         f.write(hostlist_text)
 
-    cmd = [sys.executable, '-X', 'utf8', COMPILER, '--host-list', hl_path, '--save', sfc_path, sf_abs]
+    cmd = [sys.executable, '-X', 'utf8', COMPILER, '--host-list', hl_path]
+    if os.path.isdir(DEFAULT_LIB_DIR):
+        cmd.extend(['--lib-dir', DEFAULT_LIB_DIR])
+    cmd.extend(['--save', sfc_path, sf_abs])
     r = subprocess.run(cmd, cwd=root, stdout=subprocess.DEVNULL)
     if r.returncode != 0:
         try:
@@ -1556,8 +1569,8 @@ def main(argv):
             warnings = client.stop()
             if warnings:
                 print(
-                    f'[chaino] 마스터 보드는 중단되었으나 원격 슬레이브 정리에 실패했습니다 ({"; ".join(warnings)}). '
-                    f'해당 슬레이브의 원격 출력이 유지되고 있을 수 있습니다.',
+                    f'[chaino] 마스터 보드는 중단되었으나 장치 또는 종료 훅 정리에 실패했습니다 ({"; ".join(warnings)}). '
+                    f'일부 장치의 출력이 유지될 수 있습니다.',
                     file=sys.stderr, flush=True,
                 )
                 return EXIT_CLEANUP_WARN
@@ -1570,8 +1583,8 @@ def main(argv):
             client.erase(-1)
             if warnings:
                 print(
-                    f'[chaino] Flash 슬롯은 초기화되었으나 이전 실행의 원격 슬레이브 정리에 실패했습니다 '
-                    f'({"; ".join(warnings)}). 해당 슬레이브의 원격 출력이 유지되고 있을 수 있습니다.',
+                    f'[chaino] Flash 슬롯은 초기화되었으나 이전 실행의 장치 또는 종료 훅 정리에 실패했습니다 '
+                    f'({"; ".join(warnings)}). 일부 장치의 출력이 유지될 수 있습니다.',
                     file=sys.stderr, flush=True,
                 )
                 return EXIT_CLEANUP_WARN
@@ -1674,8 +1687,8 @@ def main(argv):
             pre_cleanup_warnings = client.stop()
             if pre_cleanup_warnings:
                 print(
-                    f'[chaino] 경고: 이전 실행을 중단했으나 원격 슬레이브 정리에 실패했습니다 '
-                    f'({"; ".join(pre_cleanup_warnings)}). 새 프로그램 실행 전 해당 슬레이브의 출력이 유지되고 있을 수 있습니다.',
+                    f'[chaino] 경고: 이전 실행을 중단했으나 장치 또는 종료 훅 정리에 실패했습니다 '
+                    f'({"; ".join(pre_cleanup_warnings)}). 새 프로그램 실행 전 장치 출력을 확인하세요.',
                     file=sys.stderr, flush=True,
                 )
             try:
@@ -1683,7 +1696,7 @@ def main(argv):
             except InterruptedError:
                 if client.last_upload_cleanup_warnings:
                     print(
-                        f'[chaino] 업로드 중 중단되었으나 원격 슬레이브 정리에 실패했습니다 '
+                        f'[chaino] 업로드 중 중단되었으나 장치 또는 종료 훅 정리에 실패했습니다 '
                         f'({"; ".join(client.last_upload_cleanup_warnings)}).',
                         file=sys.stderr, flush=True,
                     )

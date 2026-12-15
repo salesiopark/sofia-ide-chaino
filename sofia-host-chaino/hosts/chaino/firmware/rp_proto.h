@@ -43,7 +43,9 @@ enum {
     RP_STATE_OOM     = 2,
     RP_STATE_ERROR   = 3,
     RP_STATE_SAFE    = 4,
-    RP_STATE_SLAVE   = 5
+    RP_STATE_SLAVE   = 5,
+    RP_STATE_LOADING = 6,
+    RP_STATE_STOPPING = 7
 };
 
 /* Error kinds for RP_PKT_ERROR */
@@ -53,6 +55,7 @@ enum {
     RP_ERR_LOAD_OOM  = 3,
     RP_ERR_HARDFAULT = 4,
     RP_ERR_UPLOAD    = 5,
+    RP_ERR_LOCAL_CLEANUP = 7,
     RP_ERR_CLEANUP   = 6  /* Remote I2C slave SESSION_END cleanup failed; outputs may remain active */
 };
 
@@ -77,6 +80,7 @@ typedef struct rp_TxRing {
     volatile uint32_t head;
     volatile uint32_t tail;
     volatile uint32_t dropped;
+    uint32_t reported;
 } rp_TxRing;
 
 /* SPSC control frame queue (Core 1 pushes, Core 0 pops) */
@@ -105,6 +109,8 @@ size_t rp_txring_read(rp_TxRing *r, uint8_t *out, size_t max_len, int *out_had_d
 /* SPSC command queue */
 void rp_cmdq_init(rp_CmdQueue *q);
 int rp_cmdq_push(rp_CmdQueue *q, const rp_Frame *f);
+/* Control frames have priority except for the end barrier after VM stdout. */
+int rp_output_next(rp_CmdQueue *responses, rp_TxRing *ring, int allow_stream, rp_Frame *out);
 int rp_cmdq_pop(rp_CmdQueue *q, rp_Frame *out);
 
 /* Little-endian helpers */

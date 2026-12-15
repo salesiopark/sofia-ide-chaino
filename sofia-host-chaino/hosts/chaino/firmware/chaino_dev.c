@@ -65,6 +65,10 @@ const char *chaino_dev_owner_name(uint8_t kind) {
     case RP_OWN_PWM:      return "Pwm";
     case RP_OWN_NEOPIXEL: return "Neopixel";
     case RP_OWN_TONE:     return "Tone";
+    case RP_OWN_I2C:      return "I2c";
+    case RP_OWN_SPI:      return "Spi";
+    case RP_OWN_UART:     return "Uart";
+    case RP_OWN_PIO:      return "Pio";
     default:              return "unknown";
     }
 }
@@ -182,7 +186,7 @@ int chaino_dev_pin_set_mode(uint32_t pin, uint8_t mode, int initial_out, int has
         return -1;
     }
     if (mode == RP_PIN_OUT && irq_active) {
-        set_err(err, cap, "cannot switch GPIO %u to OUT while onChange is registered; call onChange(nil) first", (unsigned)pin);
+        set_err(err, cap, "cannot switch GPIO %u to output while onChange is registered; call onChange(nil) first", (unsigned)pin);
         return -1;
     }
     if (mode == RP_PIN_OUT) {
@@ -816,10 +820,14 @@ void chaino_dev_tone_close(uint32_t pin) {
     }
 }
 
+/* ---------------- User Bus Primitives (I2c, Spi, Uart, Pio) ---------------- */
+#include "chaino_bus.inc"
+
 /* ---------------- Global Device Reset ---------------- */
 
 void chaino_dev_reset(void) {
     uint32_t p, s, n;
+    chaino_bus_reset();
     for (n = 0; n < RP_NEO_MAX_INST; n++) {
         chaino_dev_neo_close((uint8_t)n);
         memset(&g_neo_slots[n], 0, sizeof g_neo_slots[n]);
@@ -851,4 +859,22 @@ void chaino_dev_reset(void) {
         g_pwm_slices[s].tone_gen = prev_gen;
     }
     rp_hal_pin_event_clear();
+}
+
+/* Count shared PIO programs once, including state machines without output pins. */
+void chaino_dev_usage(uint8_t *owners, uint8_t *slices, uint8_t *sms, uint8_t *words) {
+    unsigned programs = 0;
+    *slices = *sms = *words = 0;
+    for (unsigned i = 0; i < 30; ++i) {
+        owners[i] = g_pin_owner[i];
+        if (owners[i] == RP_OWN_PWM || owners[i] == RP_OWN_TONE)
+            *slices |= 1u << ((i >> 1) & 7u);
+    }
+    for (unsigned i = 0; i < RP_PIO_MAX_SLOTS; ++i) {
+        const ch_PioSlot *p = &g_pio_slots[i];
+        if (!p->active) continue;
+        *sms |= 1u << p->sm;
+        if (!(programs & (1u << p->prog_slot))) *words += p->len;
+        programs |= 1u << p->prog_slot;
+    }
 }

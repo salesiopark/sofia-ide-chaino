@@ -36,7 +36,7 @@ const chainoHost = {
     stdinLine: '\u0003',
     waitMs: 3500,
     warnExitCode: 3,
-    warnMessage: '[chaino] 마스터 보드는 중단되었으나 일부 원격 슬레이브 정리에 실패했습니다. 위 주소의 원격 출력이 유지되고 있을 수 있으니 케이블 연결을 확인하거나 슬레이브를 리셋해 주세요.',
+    warnMessage: '[chaino] 프로그램이 중단되었으나 종료 훅 실행 또는 원격 슬레이브 정리에 실패했습니다. 위 경고와 장치 출력을 확인하고, 원격 보드가 응답하지 않으면 연결을 확인하거나 보드를 리셋해 주세요.',
     failMessage: '[chaino] 보드 정지 확인에 실패했습니다. 보드 프로그램이 아직 실행 중일 수 있으니 [Chaino → 보드 실행 중단(STOP)] 또는 보드 리셋을 확인해 주세요.',
   },
   layout: chainoLayout,

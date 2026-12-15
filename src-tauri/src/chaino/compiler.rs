@@ -49,7 +49,7 @@ pub fn parse_sfc_header(sfc_bytes: &[u8]) -> Result<(u16, u32), String> {
 ///   `main.sf:12: message`
 ///   `warning: util/text.sf:3: message`
 ///   `C:\path\main.sf:3: message`
-pub fn parse_diagnostics(stderr: &str, root_dir: &Path) -> Vec<Diagnostic> {
+pub fn parse_diagnostics(stderr: &str, root_dir: &Path, lib_dir: Option<&Path>) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for raw in stderr.lines() {
         let mut s = raw.trim();
@@ -79,7 +79,24 @@ pub fn parse_diagnostics(stderr: &str, root_dir: &Path) -> Vec<Diagnostic> {
         let full = if p.is_absolute() {
             p.to_path_buf()
         } else {
-            root_dir.join(p)
+            let local = root_dir.join(p);
+            if local.is_file() {
+                local
+            } else if let Some(ld) = lib_dir {
+                let norm = file_part.replace('\\', "/");
+                if let Some(rest) = norm.strip_prefix("lib/") {
+                    let mounted = ld.join(rest);
+                    if mounted.is_file() {
+                        mounted
+                    } else {
+                        local
+                    }
+                } else {
+                    local
+                }
+            } else {
+                local
+            }
         };
         out.push(Diagnostic {
             file: full.to_string_lossy().into_owned(),
@@ -96,6 +113,7 @@ pub fn compile_sf(
     hostlist_text: &str,
     python_exe: &str,
     compiler_py: &Path,
+    lib_dir: Option<&Path>,
 ) -> Result<CompiledSfc, CompileFailure> {
     if !sf_path.is_file() {
         return Err(CompileFailure {
@@ -139,8 +157,13 @@ pub fn compile_sf(
     cmd.args(["-X", "utf8"])
         .arg(compiler_py)
         .arg("--host-list")
-        .arg(&hl_path)
-        .arg("--save")
+        .arg(&hl_path);
+    if let Some(ld) = lib_dir {
+        if ld.is_dir() {
+            cmd.arg("--lib-dir").arg(strip_unc_prefix(ld));
+        }
+    }
+    cmd.arg("--save")
         .arg(&sfc_path)
         .arg(&sf_clean)
         .current_dir(root)
@@ -156,7 +179,7 @@ pub fn compile_sf(
     })?;
 
     let mut stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    let diagnostics = parse_diagnostics(&stderr, root);
+    let diagnostics = parse_diagnostics(&stderr, root, lib_dir);
 
     if !output.status.success() {
         if let Ok(src_text) = fs::read_to_string(&sf_clean) {
@@ -213,7 +236,7 @@ mod tests {
     fn parse_compiler_diagnostics() {
         let stderr = "main.sf:12: undefined variable 'foo'\nwarning: util/led.sf:4: unused variable 'x'\n";
         let root = Path::new("C:\\proj");
-        let diags = parse_diagnostics(stderr, root);
+        let diags = parse_diagnostics(stderr, root, None);
         assert_eq!(diags.len(), 2);
         assert_eq!(diags[0].line, 12);
         assert_eq!(diags[0].severity, "error");

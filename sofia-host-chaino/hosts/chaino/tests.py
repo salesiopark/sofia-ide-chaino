@@ -1,4 +1,4 @@
-"""End-to-end test suite for Chaino RP2040 host v0.3.0
+"""End-to-end test suite for Chaino RP2040 host v0.5.0
 (Chaino/Hana inheritance + Pin/Adc/Pwm/Neopixel/Tone + USB board ID + S2 Virtual I2C Bus).
 
 Suites:
@@ -17,6 +17,7 @@ Suites:
      slave reboot -> session expired, SESSION_END cleanup, Flash Config A/B setAddr persistence, slave USB reject
 """
 import os
+from pathlib import Path
 import socket
 import struct
 import subprocess
@@ -32,6 +33,14 @@ sys.path.insert(0, HERE)
 import chaino  # noqa: E402
 import sofia_usbid  # noqa: E402
 
+# A standalone host checkout and a host nested inside sofia-ide-chaino
+# differ by one directory. Exercise the adjacent IDE in both layouts.
+RUNCORE_JS = ''
+for _root in Path(HERE).parents[2:4]:
+    _runner = _root / 'sofia-ide' / 'core' / 'runcore.js'
+    if _runner.is_file():
+        RUNCORE_JS = str(_runner)
+        break
 SIM_PICO = chaino.SIM_EXE
 SIM_HANA = chaino.SIM_HANA_EXE
 SLOT_B_OFFSET = 2 * 1024 * 1024 - 256 * 1024
@@ -361,7 +370,7 @@ def test_ab_slots_tlv_and_standalone_boot():
         check(info.get('role') == 'master', f'Expected role=master, got {info}')
         check(info.get('chain_addr') == 0x40, f'Expected chain_addr=0x40, got {info}')
         legacy_info = cl.hello(ext=False)
-        check('host_id' not in legacy_info and legacy_info['fw_version'] == '0.4.1-sim',
+        check('host_id' not in legacy_info and legacy_info['fw_version'] == '0.5.0-sim',
               f'Legacy HELLO should omit TLV: {legacy_info}')
     finally:
         tx.close()
@@ -442,8 +451,8 @@ import rpp
 import hana
 
 -- Constant aliases match between rpp and hana
-assert(hana.OUT == rpp.OUT and hana.IN == rpp.IN, "pin const aliases")
-assert(hana.IN_PULL_UP == rpp.IN_PULL_UP and hana.IN_PULL_DOWN == rpp.IN_PULL_DOWN, "pull const aliases")
+assert(hana.PULL_UP == rpp.PULL_UP and hana.PULL_DOWN == rpp.PULL_DOWN, "pull const aliases")
+assert(hana.RISING == rpp.RISING and hana.FALLING == rpp.FALLING, "edge const aliases")
 assert(hana.GRB == rpp.GRB and hana.GRBW == rpp.GRBW, "neo const aliases")
 
 -- Local Hana inherits rpp.Rp2040 -> chaino.Chaino
@@ -454,15 +463,16 @@ assert(isObj(h, ch.Chaino), "isObj Chaino")
 assert(h.getAddr() == 0, "local addr")
 assert(h.isLocal() == true, "isLocal")
 assert(h.who() == "Chaino_Hana", "who hana")
-assert(h.getVersion() == "0.4.1-sim", "version")
+assert(h.getVersion() == "0.5.0-sim", "version")
 assert(h.ping() == true, "ping")
 assert(h.tempC() > 20 and h.tempC() < 30, "tempC")
 
 -- Direct rpp.Rp2040() board works and controls GPIO
 let rp = rpp.Rp2040()
 assert(isObj(rp, rpp.Rp2040) and isObj(rp, ch.Chaino) and not isObj(rp, hana.Hana), "Rp2040 hierarchy")
-let rp_pin = rp.Pin(14, rpp.OUT, true)
+let rp_pin = rp.Pin(14).setOutput(true)
 assert(rp_pin.read() == true, "Rp2040 Pin HIGH")
+assert(rp_pin.getMode() == "output", "Rp2040 Pin mode output")
 rp_pin.close()
 rp.close()
 
@@ -472,7 +482,7 @@ assert(not ok_2350 and e_2350:contains("RP2350"), 'Rp2350 local must fail cleanl
 
 -- Generic chaino.Chaino() lacks GPIO capability so rpp.Pin(base, ...) must fail
 let base = ch.Chaino()
-let ok_base_pin, e_base_pin = pcall(func() rpp.Pin(base, 15, rpp.OUT) end)
+let ok_base_pin, e_base_pin = pcall(func() rpp.Pin(base, 15) end)
 assert(not ok_base_pin and e_base_pin:contains("GPIO"), 'Chaino base must not allow Pin: {e_base_pin}')
 base.close()
 
@@ -487,24 +497,24 @@ assert(cm.tag() == "Chaino_Hana@0", "subclass inherits Chaino")
 
 -- Pin contracts
 let p = h.Pin(15)
-assert(p.getMode() == hana.IN, "default IN")
+assert(p.getMode() == "input", "default input")
 let ok1, e1 = pcall(func() p.write(true) end)
-assert(not ok1, "write on IN must fail")
+assert(not ok1, "write on input must fail")
 
-p.setMode(hana.OUT, true)
-assert(p.getMode() == hana.OUT, "mode OUT")
+assert(p.setOutput(true) == p, "setOutput returns self")
+assert(p.getMode() == "output", "mode output")
 assert(p.read() == true, "initial HIGH")
 p.toggle()
 assert(p.read() == false, "toggle LOW")
 
 -- Conflict with same pin
-let ok2, e2 = pcall(func() h.Pin(15, hana.OUT) end)
+let ok2, e2 = pcall(func() h.Pin(15) end)
 assert(not ok2, "duplicate pin must fail")
 
 -- Reserved I2C/M-S pin on Hana (GP2, GP3, GP8)
-let ok3, _ = pcall(func() h.Pin(2, hana.OUT) end)
+let ok3, _ = pcall(func() h.Pin(2) end)
 assert(not ok3, "GP2 reserved for I2C1 SDA")
-let ok4, _ = pcall(func() h.Pin(8, hana.IN) end)
+let ok4, _ = pcall(func() h.Pin(8) end)
 assert(not ok4, "GP8 reserved for M/S switch")
 
 -- Close idempotency & reopen
@@ -512,17 +522,19 @@ p.close()
 p.close()
 let ok5, _ = pcall(func() p.read() end)
 assert(not ok5, "read after close must fail")
-let p2 = h.Pin(15, hana.OUT, false)
+let p2 = h.Pin(15).setOutput(false)
 assert(p2.read() == false, "reopen after close")
 p2.close()
 
--- onChange on IN vs setMode(OUT) guard
-let btn = h.Pin(14, hana.IN_PULL_UP)
-btn.onChange(func(v) end)
-let ok6, _ = pcall(func() btn.setMode(hana.OUT) end)
-assert(not ok6, "setMode(OUT) while onChange active must fail")
+-- onChange on input vs setOutput() guard
+let btn = h.Pin(14).setInput(PULL_UP)
+assert(btn.getMode() == "input_pull_up", "mode input_pull_up")
+assert(btn.onChange(func(v) end) == btn, "onChange returns self")
+let ok6, _ = pcall(func() btn.setOutput() end)
+assert(not ok6, "setOutput() while onChange active must fail")
 btn.onChange()
-btn.setMode(hana.OUT, true)
+btn.setOutput(true)
+assert(btn.getMode() == "output", "switched to output")
 btn.close()
 
 print("INHERIT_PIN_OK")
@@ -695,9 +707,9 @@ let n2 = h.Neopixel(14, 1, hana.GRBW)
 n2.set(0, 0x12, 0x34, 0x56, 0x78)
 n2.show()
 
--- Invalid order constant (hana.OUT = 0 must not alias GRB = 10)
-let ok_ord, _ = pcall(func() h.Neopixel(15, 1, hana.OUT) end)
-assert(not ok_ord, "hana.OUT must be rejected as Neopixel order")
+-- Invalid order constant (hana.PULL_UP = 2 must not alias GRB = 10)
+let ok_ord, _ = pcall(func() h.Neopixel(15, 1, hana.PULL_UP) end)
+assert(not ok_ord, "hana.PULL_UP must be rejected as Neopixel order")
 
 -- 4 SM limit (n1, n2 + n3, n4 ok; 5th fails)
 let n3 = h.Neopixel(15, 1)
@@ -818,12 +830,13 @@ assert(emsg:contains("0x41") and emsg:contains("0x42"), 'hint missing: {emsg}')
 let s1 = hana.Hana(0x41)
 assert(s1.getAddr() == 0x41 and s1.isLocal() == false, "remote addr")
 assert(s1.who() == "Chaino_Hana", "remote who")
-assert(s1.getVersion() == "0.4.1-sim", "remote version")
+assert(s1.getVersion() == "0.5.0-sim", "remote version")
 assert(s1.ping() == true, "remote ping")
 assert(s1.tempC() == 24.5, "remote tempC")
 
 -- Remote Pin
-let rpin = s1.Pin(15, hana.OUT, true)
+let rpin = s1.Pin(15).setOutput(true)
+assert(rpin.getMode() == "output", "remote pin mode output")
 assert(rpin.read() == true, "remote pin HIGH")
 rpin.toggle()
 assert(rpin.read() == false, "remote pin toggled LOW")
@@ -864,7 +877,7 @@ assert(not ok_neo9, "remote Neopixel > 8 must fail")
 
 -- Second slave at 0x42
 let s2 = hana.Hana(0x42)
-let p2 = s2.Pin(15, hana.OUT, false)
+let p2 = s2.Pin(15).setOutput(false)
 p2.write(true)
 assert(p2.read() == true, "slave2 pin HIGH")
 -- Leave p2 open to verify SESSION_END cleans up on Master exit!
@@ -876,7 +889,7 @@ print("S2_BASIC_OK")
               f'S2 basic failed (rc={r.returncode}):\nSTDOUT:\n{r.stdout}\nSTDERR:\n{r.stderr}')
 
         # Verify SESSION_END released p2 on slave 0x42 so a new Master session can open GP15 cleanly!
-        r2 = run_inline('import hana\nlet s2 = hana.Hana(0x42)\nlet p = s2.Pin(15, hana.OUT)\np.close()\nprint("CLEANUP_OK")\n',
+        r2 = run_inline('import hana\nlet s2 = hana.Hana(0x42)\nlet p = s2.Pin(15).setOutput()\np.close()\nprint("CLEANUP_OK")\n',
                         board='hana', env=env)
         check(r2.returncode == 0 and 'CLEANUP_OK' in r2.stdout,
               f'SESSION_END cleanup failed:\n{r2.stdout}\n{r2.stderr}')
@@ -923,7 +936,7 @@ def test_s2_fault_injection_and_slave_persistence():
                     f.write("""
 import hana
 let s = hana.Hana(0x40)
-let p = s.Pin(15, hana.OUT, false)
+let p = s.Pin(15).setOutput(false)
 -- Next toggle will see corrupted read response + BUSY + bus error -> must still toggle ONCE (false -> true)
 p.toggle()
 assert(p.read() == true, "BUG-2: toggle executed more than once!")
@@ -971,7 +984,7 @@ print("FAULT_DEDUP_AND_SETADDR_OK")
 import chaino as ch
 import hana
 let s = hana.Hana(0x43)
-let p = s.Pin(15, hana.OUT, true)
+let p = s.Pin(15).setOutput(true)
 print("READY_FOR_REBOOT")
 ch.sleep(250)
 let ok, msg = pcall(func() p.toggle() end)
@@ -1030,7 +1043,7 @@ def test_bug01_stop_and_rerun_remote_cleanup():
 import chaino as ch
 import hana
 let sub = hana.Hana(0x41)
-let led = sub.Pin(15, hana.OUT, true)
+let led = sub.Pin(15).setOutput(true)
 print("REMOTE_HIGH_READY")
 ch.sleep(3000)
 """)
@@ -1128,12 +1141,12 @@ def test_bug03_04_05_07_08_and_n2():
     r_pico = run_inline("""
 import rpp
 let p = rpp.Rp2040()
-let ok2, _ = pcall(func() p.Pin(2, rpp.OUT) end)
-let ok3, _ = pcall(func() p.Pin(3, rpp.OUT) end)
+let ok2, _ = pcall(func() p.Pin(2) end)
+let ok3, _ = pcall(func() p.Pin(3) end)
 assert(not ok2, "Pico must reject GP2")
 assert(not ok3, "Pico must reject GP3")
 -- N5: user-facing argument index in error (not shifted to argument 2)
-let ok99, e99 = pcall(func() p.Pin(99, rpp.OUT) end)
+let ok99, e99 = pcall(func() p.Pin(99) end)
 assert(not ok99 and e99:contains("argument 1 of Pin"), 'N5 arg index mismatch: {e99}')
 print("BUG07_N5_OK")
 """, board='pico')
@@ -1272,7 +1285,7 @@ def test_bug06_remote_close_failure_and_retry():
                 f.write("""
 import hana
 let s = hana.Hana(0x41)
-let p = s.Pin(15, hana.OUT, true)
+let p = s.Pin(15).setOutput(true)
 print("PIN_OPENED")
 -- First close() will hit 3 consecutive bus errors -> must fail and keep p open!
 let ok1, e1 = pcall(func() p.close() end)
@@ -1282,7 +1295,7 @@ assert(p.read() == true, "BUG-06: p was closed despite failed remote close")
 -- Retry close() now that fault budget is exhausted -> succeeds!
 p.close()
 -- Reopen GP15 immediately -> succeeds!
-let p2 = s.Pin(15, hana.OUT, false)
+let p2 = s.Pin(15).setOutput(false)
 p2.close()
 print("BUG06_RETRY_OK")
 """)
@@ -1312,7 +1325,7 @@ print("BUG06_RETRY_OK")
 import chaino as ch
 import hana
 let s = hana.Hana(0x41)
-let p = s.Pin(15, hana.OUT, true)
+let p = s.Pin(15).setOutput(true)
 print("READY_REBOOT_CLOSE")
 ch.sleep(250)
 p.close()
@@ -1354,7 +1367,7 @@ print("BUG06_EXPIRED_CLOSE_OK")
 
 def test_bug02_ide_shift_f5_graceful_stop():
     print('[16/16] Regression BUG-02: IDE runcore.js Runner.stop() (Shift+F5) sends PKT_STOP & cleans remote slave ...', flush=True)
-    runcore_js = os.path.normpath(os.path.join(HERE, '..', '..', '..', 'sofia-ide', 'core', 'runcore.js'))
+    runcore_js = RUNCORE_JS
     chaino_host_js = os.path.join(HERE, 'ide', 'core', 'hosts', 'chaino.js')
     if not os.path.isfile(runcore_js):
         print('  SKIP (sofia-ide/core/runcore.js not adjacent)', flush=True)
@@ -1370,7 +1383,7 @@ def test_bug02_ide_shift_f5_graceful_stop():
 import chaino as ch
 import hana
 let sub = hana.Hana(0x41)
-let led = sub.Pin(15, hana.OUT, true)
+let led = sub.Pin(15).setOutput(true)
 print("IDE_RUNNING_REMOTE_HIGH")
 ch.sleep(5000)
 """)
@@ -1624,7 +1637,7 @@ def test_bug11_stop_ack_seq_and_ide_failure_guidance():
     check(rc3 == 0, f'BUG-11: expected rc=0 on matching STOP ACK + STATUS(stopped), got {rc3}')
 
     # 4. IDE runcore.js Runner.stop() reports failure guidance when host stop fails (exit 1 or timeout)
-    runcore_js = os.path.normpath(os.path.join(HERE, '..', '..', '..', 'sofia-ide', 'core', 'runcore.js'))
+    runcore_js = RUNCORE_JS
     chaino_host_js = os.path.join(HERE, 'ide', 'core', 'hosts', 'chaino.js')
     if os.path.isfile(runcore_js):
         with tempfile.TemporaryDirectory(prefix='chaino-b11-') as td:
@@ -1784,7 +1797,7 @@ def test_bug14_remote_cleanup_failure_visibility():
 import chaino as ch
 import hana
 let sub = hana.Hana(0x40)
-let led = sub.Pin(15, hana.OUT, true)
+let led = sub.Pin(15).setOutput(true)
 print("HIGH_0x40")
 ch.sleep(3000)
 """)
@@ -1794,7 +1807,7 @@ ch.sleep(3000)
 import chaino as ch
 import hana
 let sub = hana.Hana(0x40)
-let led = sub.Pin(15, hana.OUT, true)
+let led = sub.Pin(15).setOutput(true)
 print("SHORT_HIGH_0x40")
 ch.sleep(20)
 """)
@@ -1899,7 +1912,7 @@ ch.sleep(20)
             check(bus.wait_slave(0x40), 'Slave 0x40 failed to re-register')
 
             # Path 4: Real IDE runcore.js Runner.stop() (Shift+F5) when SESSION_END fails
-            runcore_js = os.path.normpath(os.path.join(HERE, '..', '..', '..', 'sofia-ide', 'core', 'runcore.js'))
+            runcore_js = RUNCORE_JS
             chaino_host_js = os.path.join(HERE, 'ide', 'core', 'hosts', 'chaino.js')
             if os.path.isfile(runcore_js):
                 with bus.lock:
@@ -2003,7 +2016,7 @@ assert(scr.getFps() == 40 and scr.getBg() == 0, "config applied")
 -- Reserved SPI0 OLED pins (GP4,5,6,7,14) must be rejected by rpp.Rp2040() on Chaino_Oled
 let mcu = rpp.Rp2040()
 for gp in {4, 5, 6, 7, 14} do
-    let ok_gp, _ = pcall(func() mcu.Pin(gp, rpp.OUT) end)
+    let ok_gp, _ = pcall(func() mcu.Pin(gp) end)
     assert(not ok_gp, 'OLED reserved GP{gp} must be rejected')
 end
 mcu.close()
@@ -2216,24 +2229,24 @@ print("OLED_SESSION_END_OK")
 
 
 def test_global_core_utils():
-    print('[23/23] Global core utils (sleep/poll/millis/micros/memUsed), shadowing, callback guard & hash sync ...', flush=True)
-    # 1. Direct global calls WITHOUT `import chaino` + selective `import hana (Hana, OUT)`
+    print('[23/27] Global core utils (sleep/poll/millis/memUsed), sub-ms precision, shadowing, callback guard & hash sync ...', flush=True)
+    # 1. Direct global calls WITHOUT `import chaino` + sub-ms sleep(0.5) & float millis()
     r1 = run_inline("""
-import hana (Hana, OUT)
+import hana (Hana)
 
 let board = Hana()
-let led = board.Pin(15, OUT)
+let led = board.Pin(15).setOutput()
 let t0 = millis()
-let u0 = micros()
 let m0 = memUsed()
+sleep(0.5)
+let t_sub = millis()
+assert(t_sub - t0 >= 0.4 and t_sub - t0 < 100.0, 'sub-ms sleep(0.5) failed: {t0} -> {t_sub}')
 led.write(true)
 sleep(25)
 poll()
 led.write(false)
 let t1 = millis()
-let u1 = micros()
-assert(t1 >= t0 + 15, 'global sleep/millis failed: {t0} -> {t1}')
-assert(u1 > u0, 'global micros failed: {u0} -> {u1}')
+assert(t1 >= t_sub + 15.0, 'global sleep/millis failed: {t_sub} -> {t1}')
 assert(m0 > 0, 'global memUsed failed: {m0}')
 led.close()
 board.close()
@@ -2242,15 +2255,19 @@ print("GLOBAL_CORE_OK")
     check(r1.returncode == 0 and 'GLOBAL_CORE_OK' in r1.stdout,
           f'Global core utils test failed:\nSTDOUT:\n{r1.stdout}\nSTDERR:\n{r1.stderr}')
 
-    # 2. Backward compatibility (ch.sleep/poll/millis/micros/memUsed/note/scan) + user shadowing
+    # 1b. Verify micros() is removed (both global and chaino.micros)
+    r_nomic = run_inline('print(micros())\n', board='hana')
+    check(r_nomic.returncode != 0, f'micros() should be removed, got rc=0 stdout={r_nomic.stdout}')
+
+    # 2. Backward compatibility (ch.sleep/poll/millis/memUsed/note/scan) + user shadowing
     r2 = run_inline("""
 import chaino as ch
 
 let t0 = ch.millis()
 ch.sleep(15)
 ch.poll()
-assert(ch.millis() >= t0 + 10, "ch.sleep/millis compat")
-assert(ch.micros() > 0 and ch.memUsed() > 0, "ch.micros/memUsed compat")
+assert(ch.millis() >= t0 + 10.0, "ch.sleep/millis compat")
+assert(ch.memUsed() > 0, "ch.memUsed compat")
 assert(ch.note('A4') > 439.9 and ch.note('A4') < 440.1, "ch.note compat")
 assert(type(ch.scan()) == 'list', "ch.scan compat")
 
@@ -2272,10 +2289,10 @@ print("COMPAT_SHADOW_OK")
     # 3. Pin.onChange callback must reject global sleep() and poll()
     env_irq = dict(os.environ, SOFIA_SIM_PIN_PULSE='14')
     r3 = run_inline("""
-import hana (Hana, IN_PULL_UP)
+import hana (Hana)
 
 let board = Hana()
-let p = board.Pin(14, IN_PULL_UP)
+let p = board.Pin(14).setInput(PULL_UP)
 let got_sleep_err = false
 let got_poll_err = false
 p.onChange(func(_)
@@ -2348,36 +2365,65 @@ print("OLED_GLOBAL_SLEEP_OK")
             check(st != 'finished', f'Stale .sfc hash should fail, got status={st}')
         finally:
             tx.close()
-    print(f'  OK Global core utils 5종 + compat + shadowing + callback guard + hash sync (0x{expected_hash:08X}) verified!', flush=True)
+    print(f'  OK Global core utils 4종 + sub-ms sleep + float millis + shadowing + callback guard + hash sync (0x{expected_hash:08X}) verified!', flush=True)
 
 
 def test_global_io_classes_and_constants():
-    print('[25/25] Testing zero-import global I/O classes (Pin/Adc/Pwm/Neopixel/Tone) & 8 constants ...', flush=True)
-    # 1. Zero-import end-to-end test covering all 5 classes + 8 constants + onChange + user subclass
-    env_irq = dict(os.environ, SOFIA_SIM_PIN_PULSE='14')
+    print('[25/27] Testing zero-import global I/O classes (Pin/Adc/Pwm/Tone), 4 pin constants & fluent Pin API ...', flush=True)
+    # 1. Zero-import end-to-end test covering all 4 classes + 4 constants + fluent Pin + onChange edge + user subclass
+    env_irq = dict(os.environ, SOFIA_SIM_PIN_PULSE='14', SOFIA_SIM_PIN_EDGE='both')
     r1 = run_inline("""
 -- Zero imports!
-assert(OUT == 0 and IN == 1 and IN_PULL_UP == 2 and IN_PULL_DOWN == 3, "pin mode constants")
-assert(GRB == 10 and RGB == 11 and GRBW == 12 and RGBW == 13, "neo order constants")
+assert(PULL_UP == 2 and PULL_DOWN == 3, "pin pull constants")
+assert(RISING == 8 and FALLING == 4, "pin edge constants")
 
-let led = Pin(15, OUT, true)
+let led = Pin(15)
 assert(isObj(led, Pin), "isObj global Pin")
-assert(led.getMode() == OUT and led.read() == true, "initialOut true")
+assert(led.getMode() == "input", "default input mode")
+assert(led.setOutput(true) == led, "setOutput returns self")
+assert(led.getMode() == "output" and led.read() == true, "initialOut true")
 led.toggle()
 assert(led.read() == false, "toggle false")
 led.write(true)
 assert(led.read() == true, "write true")
-led.setMode(IN_PULL_UP)
-assert(led.getMode() == IN_PULL_UP, "setMode IN_PULL_UP")
+assert(led.setInput(PULL_UP) == led, "setInput PULL_UP returns self")
+assert(led.getMode() == "input_pull_up", "mode input_pull_up")
+assert(led.setInput(PULL_DOWN) == led, "setInput PULL_DOWN returns self")
+assert(led.getMode() == "input_pull_down", "mode input_pull_down")
+assert(led.setInput() == led, "setInput() returns self")
+assert(led.getMode() == "input", "mode input")
+let ok_bad_pull, _ = pcall(func() led.setInput(99) end)
+assert(not ok_bad_pull, "invalid pull rejected")
 led.close()
 
-let edges = {}
-let btn = Pin(14, IN_PULL_UP)
-btn.onChange(func(v) edges:push(v) end)
+-- Fluent onChange edge filtering: default (both), RISING, FALLING, RISING + FALLING, invalid edge
+let both_ev = {}
+let btn = Pin(14).setInput(PULL_UP).onChange(func(v) both_ev:push(v) end)
 poll()
+assert(len(both_ev) == 2 and both_ev[0] == false and both_ev[1] == true, 'default both edges: {both_ev}')
+
+let rise_ev = {}
+btn.onChange(func(v) rise_ev:push(v) end, RISING)
+poll()
+assert(len(rise_ev) == 1 and rise_ev[0] == true, 'RISING only: {rise_ev}')
+
+let fall_ev = {}
+btn.onChange(func(v) fall_ev:push(v) end, FALLING)
+poll()
+assert(len(fall_ev) == 1 and fall_ev[0] == false, 'FALLING only: {fall_ev}')
+
+let explicit_both = {}
+btn.onChange(func(v) explicit_both:push(v) end, RISING + FALLING)
+poll()
+assert(len(explicit_both) == 2 and explicit_both[0] == false and explicit_both[1] == true, 'RISING+FALLING: {explicit_both}')
+
+let ok_bad_edge0, _ = pcall(func() btn.onChange(func(v) end, 0) end)
+assert(not ok_bad_edge0, "edge=0 rejected")
+let ok_bad_edge99, _ = pcall(func() btn.onChange(func(v) end, 99) end)
+assert(not ok_bad_edge99, "edge=99 rejected")
+
 btn.onChange()
 btn.close()
-assert(len(edges) >= 1, 'onChange edges={edges}')
 
 let adc = Adc(26)
 assert(isObj(adc, Adc), "isObj global Adc")
@@ -2394,22 +2440,6 @@ pwm.setFreq(1000)
 assert(pwm.getFreq() > 990 and pwm.getFreq() < 1010, "pwm freq 1000")
 pwm.close()
 
-let neo = Neopixel(16, 4, GRB)
-assert(isObj(neo, Neopixel) and neo.getCount() == 4, "global Neopixel")
-neo.set(0, 10, 20, 30)
-let c0 = neo.get(0)
-assert(c0[0] == 10 and c0[1] == 20 and c0[2] == 30, "neo get")
-neo.setBrightness(0.5)
-assert(neo.getBrightness() == 0.5, "neo brightness")
-neo.fill(1, 2, 3)
-neo.show()
-neo.close()
-
-let neo4 = Neopixel(16, 2, GRBW)
-neo4.set(0, 1, 2, 3, 4)
-assert(len(neo4.get(0)) == 4 and neo4.get(0)[3] == 4, "neo GRBW")
-neo4.close()
-
 let t = Tone(6)
 assert(isObj(t, Tone), "isObj global Tone")
 t.play(440, 20)
@@ -2419,7 +2449,8 @@ t.close()
 
 class StatusLed(Pin)
     func init(pin)
-        super.init(pin, OUT, false)
+        super.init(pin)
+        self.setOutput(false)
     end
     func on()
         self.write(true)
@@ -2436,20 +2467,22 @@ print("GLOBAL_IO_ALL_OK")
     check(r1.returncode == 0 and 'GLOBAL_IO_ALL_OK' in r1.stdout,
           f'Zero-import global I/O test failed:\nSTDOUT:\n{r1.stdout}\nSTDERR:\n{r1.stderr}')
 
-    # 2. Inheritance compatibility + shared local pin ownership + local-only constructor guard
+    # 2. Inheritance compatibility + shared local pin ownership + local-only constructor guard + Neopixel not global
     r2 = run_inline("""
 import rpp
 import hana
 
--- Constant equality between globals and module constants
-assert(OUT == rpp.OUT and IN == rpp.IN and IN_PULL_UP == rpp.IN_PULL_UP and IN_PULL_DOWN == rpp.IN_PULL_DOWN)
-assert(GRB == rpp.GRB and RGB == rpp.RGB and GRBW == rpp.GRBW and RGBW == rpp.RGBW)
-assert(OUT == hana.OUT and GRB == hana.GRB)
+-- Constant equality between globals and module constants (GRB..RGBW live in rpp/hana/lib.neopixel)
+assert(PULL_UP == rpp.PULL_UP and PULL_DOWN == rpp.PULL_DOWN)
+assert(RISING == rpp.RISING and FALLING == rpp.FALLING)
+assert(PULL_UP == hana.PULL_UP and RISING == hana.RISING and FALLING == hana.FALLING)
+assert(rpp.GRB == 10 and rpp.RGB == 11 and rpp.GRBW == 12 and rpp.RGBW == 13)
+assert(hana.GRB == rpp.GRB and hana.RGBW == rpp.RGBW)
 
--- rpp.* device classes inherit global device classes
+-- rpp.* device classes inherit global device classes (Neopixel stays module-scoped)
 let b = hana.Hana()
-let gp = Pin(15, OUT)
-let bp = b.Pin(14, OUT)
+let gp = Pin(15).setOutput()
+let bp = b.Pin(14).setOutput()
 assert(isObj(gp, Pin) and not isObj(gp, rpp.Pin), "global Pin is Pin, not rpp.Pin")
 assert(isObj(bp, Pin) and isObj(bp, rpp.Pin), "board Pin is both Pin and rpp.Pin")
 
@@ -2462,7 +2495,7 @@ assert(isObj(bpwm, Pwm) and isObj(bpwm, rpp.Pwm), "board Pwm inherits Pwm")
 bpwm.close()
 
 let bneo = b.Neopixel(16, 2)
-assert(isObj(bneo, Neopixel) and isObj(bneo, rpp.Neopixel), "board Neopixel inherits Neopixel")
+assert(isObj(bneo, rpp.Neopixel), "board Neopixel is rpp.Neopixel")
 bneo.close()
 
 let btone = b.Tone(6)
@@ -2470,15 +2503,15 @@ assert(isObj(btone, Tone) and isObj(btone, rpp.Tone), "board Tone inherits Tone"
 btone.close()
 
 -- Physical pin ownership is shared between global Pin(15) and b.Pin(15)
-let ok_dup, _ = pcall(func() b.Pin(15, OUT) end)
+let ok_dup, _ = pcall(func() b.Pin(15) end)
 assert(not ok_dup, "b.Pin(15) must conflict with global Pin(15)")
 gp.close()
-let bp15 = b.Pin(15, OUT)
+let bp15 = b.Pin(15).setOutput()
 bp15.close()
 bp.close()
 
 -- Global Pin does not accept a board object as argument 0 (local-only signature)
-let ok_bad, _ = pcall(func() Pin(b, 15, OUT) end)
+let ok_bad, _ = pcall(func() Pin(b, 15) end)
 assert(not ok_bad, "global Pin must reject board object as first arg")
 
 b.close()
@@ -2487,19 +2520,574 @@ print("GLOBAL_IO_COMPAT_OK")
     check(r2.returncode == 0 and 'GLOBAL_IO_COMPAT_OK' in r2.stdout,
           f'Global I/O compat/inheritance test failed:\nSTDOUT:\n{r2.stdout}\nSTDERR:\n{r2.stderr}')
 
-    # 3. Verify pico board also works with zero-import global I/O (and enforces board pin reservations)
+    # 3. Verify removed constants (GRB, OUT, IN, IN_PULL_UP, IN_PULL_DOWN) are NOT global symbols
+    for sym in ('GRB', 'OUT', 'IN', 'IN_PULL_UP', 'IN_PULL_DOWN'):
+        r_noglobal = run_inline(f'print({sym})\n', board='hana')
+        check(r_noglobal.returncode != 0, f'{sym} must not be a global constant, got rc=0 stdout={r_noglobal.stdout}')
+
+    # 4. Verify pico board also works with zero-import global I/O (and enforces board pin reservations)
     r3 = run_inline("""
-let p = Pin(15, OUT, true)
+let p = Pin(15).setOutput(true)
 assert(p.read() == true)
 p.close()
-let ok_res, _ = pcall(func() Pin(25, OUT) end)
+let ok_res, _ = pcall(func() Pin(25) end)
 assert(not ok_res, "GP25 reserved on pico")
 print("PICO_GLOBAL_IO_OK")
 """, board='pico')
     check(r3.returncode == 0 and 'PICO_GLOBAL_IO_OK' in r3.stdout,
           f'Pico global I/O test failed:\nSTDOUT:\n{r3.stdout}\nSTDERR:\n{r3.stderr}')
 
-    print('  OK Zero-import global Pin/Adc/Pwm/Neopixel/Tone + 8 constants + inheritance + ownership verified!', flush=True)
+    print('  OK Zero-import global Pin/Adc/Pwm/Tone + 4 pin constants + fluent Pin API + ownership verified!', flush=True)
+
+
+def test_bus_primitives_i2c_spi_uart_pio():
+    print('[26/27] Testing global bus primitives (I2c, Spi, Uart, Pio) contracts, pin ownership & edge cases ...', flush=True)
+    # 1a. I2c (I2C0): non-adjacent pins GP28(SDA)/GP1(SCL), scan, write/read/writeRead up to 512B, NACK & conflicts
+    r_i2c = run_inline("""
+let i2c = I2c(28, 1, 400000)
+assert(i2c.getFreq() == 400000, "i2c freq")
+i2c.setFreq(100000)
+assert(i2c.getFreq() == 100000, "i2c setFreq")
+let found = i2c.scan()
+assert(len(found) == 2 and found[0] == 0x50 and found[1] == 0x68, 'i2c scan: {found}')
+
+let who = i2c.writeRead(0x68, {0x75}, 1)
+assert(len(who) == 1 and who[0] == 0x68, "i2c writeRead 0x68")
+
+assert(i2c.write(0x50, {0x10, 0xAA, 0xBB, 0xCC}) == 4, "i2c write 4")
+let rd = i2c.writeRead(0x50, {0x10}, 3)
+assert(rd[0] == 0xAA and rd[1] == 0xBB and rd[2] == 0xCC, "i2c writeRead verify")
+let big512 = i2c.read(0x50, 512)
+assert(len(big512) == 512, "i2c 512B read")
+
+let ok_res, _ = pcall(func() i2c.read(0x03, 1) end)
+assert(not ok_res, "reserved addr rejected")
+let ok_nack, _ = pcall(func() i2c.read(0x22, 1) end)
+assert(not ok_nack, "NACK raises error")
+let ok_dup_i2c, _ = pcall(func() I2c(4, 5) end)
+assert(not ok_dup_i2c, "second I2C0 instance rejected")
+let ok_pin_conflict, _ = pcall(func() Pin(28) end)
+assert(not ok_pin_conflict, "Pin cannot steal I2c SDA pin")
+i2c.close()
+let p28 = Pin(28).setOutput()
+p28.close()
+print("BUS_I2C_OK")
+""", board='hana')
+    check(r_i2c.returncode == 0 and 'BUS_I2C_OK' in r_i2c.stdout,
+          f'I2c test failed:\nSTDOUT:\n{r_i2c.stdout}\nSTDERR:\n{r_i2c.stderr}')
+
+    # 1b. Spi (SPI0 + SPI1): modes, 1024B full duplex, TX-only, freq bounds, duplicate controller
+    r_spi = run_inline("""
+let ok_spilow, _ = pcall(func() Spi(6, 7, 4, 1000) end)
+assert(not ok_spilow, "SPI freq < 2000 rejected")
+let spi0 = Spi(6, 7, 4, 2000000, 3)
+assert(spi0.getFreq() == 2000000, "spi0 freq")
+spi0.setFreq(1000000)
+assert(spi0.getFreq() == 1000000, "spi0 setFreq")
+let tx = {}
+for i = 0, 1023 do tx:push(i % 256) end
+let rx = spi0.transfer(tx)
+assert(len(rx) == 1024 and rx[0] == 0 and rx[1023] == 255, "spi0 1024B transfer")
+let rf = spi0.read(4, 0x5A)
+assert(len(rf) == 4 and rf[0] == 0x5A and rf[3] == 0x5A, "spi0 read fill")
+let ok_dup_spi0, _ = pcall(func() Spi(6, 7, 0) end)
+assert(not ok_dup_spi0, "duplicate SPI0 rejected")
+
+let spi1 = Spi(14, 15, nil, 500000, 0)
+spi1.write({1, 2, 3, 4})
+let ok_nomiso, _ = pcall(func() spi1.read(2) end)
+assert(not ok_nomiso, "read without MISO fails")
+spi1.close()
+spi0.close()
+print("BUS_SPI_OK")
+""", board='hana')
+    check(r_spi.returncode == 0 and 'BUS_SPI_OK' in r_spi.stdout,
+          f'Spi test failed:\nSTDOUT:\n{r_spi.stdout}\nSTDERR:\n{r_spi.stderr}')
+
+    # 1c. Uart (UART0 loopback on GP0/GP1): split UTF-8, invalid UTF-8, NUL, CRLF, partial readLine, overflow
+    r_uart = run_inline("""
+let u = Uart(0, 1, 115200)
+assert(u.getBaud() == 115200, "uart baud")
+u.setBaud(9600)
+assert(u.getBaud() == 9600, "uart setBaud")
+let ok_dup_uart0, _ = pcall(func() Uart(28, 29) end)
+assert(not ok_dup_uart0, "duplicate UART0 controller rejected")
+
+u.write({0xEA, 0xB0})
+assert(u.readStr() == '', "incomplete UTF-8 returns empty without consuming")
+assert(u.available() == 2, "incomplete bytes remain buffered")
+u.write({0x80})
+assert(u.readStr() == '가', "complete Korean UTF-8 decoded")
+
+u.write({0xFF, 0xFE})
+let ok_badutf, _ = pcall(func() u.readStr() end)
+assert(not ok_badutf, "invalid UTF-8 fails readStr")
+let raw = u.read()
+assert(len(raw) == 2 and raw[0] == 0xFF and raw[1] == 0xFE, "raw read recovers invalid UTF-8 bytes")
+
+u.write("hello\\r\\n\\npart")
+assert(u.readLine() == "hello", "CRLF stripped")
+assert(u.readLine() == "", "empty line is empty string")
+assert(u.readLine(5) == nil, "incomplete line timeout returns nil")
+u.write("2\\n")
+assert(u.readLine() == "part2", "preserved partial line completed")
+
+u.write({65, 0, 66})
+let s_nul = u.readStr()
+assert(len(s_nul) == 3 and s_nul:slice(0, 1) == 'A' and s_nul:slice(2, 3) == 'B', "embedded NUL preserved")
+
+u.clear()
+let chunk = {}
+for _ = 0, 299 do chunk:push(65) end
+u.write(chunk)
+u.write(chunk)
+let errs = u.getErrors(true)
+assert(errs.overflow > 0, 'expected overflow > 0, got {errs.overflow}')
+assert(u.getErrors().overflow == 0, "errors cleared")
+u.flush()
+u.clear()
+u.close()
+print("BUS_UART_OK")
+""", board='hana')
+    check(r_uart.returncode == 0 and 'BUS_UART_OK' in r_uart.stdout,
+          f'Uart test failed:\nSTDOUT:\n{r_uart.stdout}\nSTDERR:\n{r_uart.stderr}')
+
+    # 1d. Pio (PIO1): program dedup, 4-SM cap, 32-word guard, FIFO join rules, stopped timeout, putAll/get/restart
+    r_pio = run_inline("""
+let ws_prog = { 0x6821, 0x1423, 0x1400, 0xA442 }
+let ok_p32, _ = pcall(func()
+    let big = {}
+    for _ = 0, 31 do big:push(0xA042) end
+    Pio(big, { freq = 1000000 })
+end)
+assert(not ok_p32, "32-word PIO program rejected for SDK 1.5.1 safety")
+
+let ok_jmp, _ = pcall(func() Pio({ 0x0005 }, { freq = 1000000 }) end)
+assert(not ok_jmp, "out-of-bounds JMP target rejected")
+
+let ok_ss, _ = pcall(func()
+    Pio({ 0xA042 }, { freq = 1000000, sidesetBase = 4, sidesetBits = 5, sidesetOpt = true })
+end)
+assert(not ok_ss, "sidesetBits + sidesetOpt > 5 rejected")
+
+let sm0 = Pio({ 0xA042 }, { freq = 1000000, outBase = 4, outCount = 1, fifoJoin = 'none' })
+assert(sm0.getFreq() > 999000 and sm0.getFreq() < 1001000, "pio getFreq")
+for k = 1, 4 do sm0.put(k) end
+assert(sm0.txLevel() == 4, "stopped SM txLevel 4")
+let ok_full, _ = pcall(func() sm0.put(5, 10) end)
+assert(not ok_full, "stopped SM TX FIFO full times out")
+sm0.start()
+assert(sm0.txLevel() == 0 and sm0.rxLevel() == 4, "started SM drained TX -> RX")
+assert(sm0.get() == 1 and sm0.get() == 2, "pio get FIFO order")
+sm0.put(0xFFFFFFFF)
+assert(sm0.get() == 3 and sm0.get() == 4 and sm0.get() == 0xFFFFFFFF, "uint32 max 0xFFFFFFFF roundtrip")
+assert(sm0.get(5) == nil, "empty RX get returns nil on timeout")
+sm0.restart()
+sm0.exec(0x0000)
+sm0.setFreq(2000000)
+assert(sm0.getFreq() > 1999000 and sm0.getFreq() < 2001000, "pio setFreq")
+
+let sm1 = Pio(ws_prog, { freq = 15200000, sidesetBase = 5, sidesetBits = 1, fifoJoin = 'tx', autoStart = true })
+let sm2 = Pio(ws_prog, { freq = 15200000, sidesetBase = 6, sidesetBits = 1, fifoJoin = 'tx', autoStart = true })
+let ok_txget, _ = pcall(func() sm1.get() end)
+assert(not ok_txget, "fifoJoin='tx' rejects get()")
+sm1.putAll({ 0x11223300, 0x44556600 })
+sm1.waitTxEmpty()
+
+let sm3 = Pio({ 0xA042 }, { freq = 1000000, outBase = 7, outCount = 1 })
+let ok_sm5, _ = pcall(func() Pio({ 0xA042 }, { freq = 1000000, outBase = 14, outCount = 1 }) end)
+assert(not ok_sm5, "5th PIO1 SM rejected")
+
+sm3.close()
+sm2.close()
+sm1.close()
+sm0.close()
+let p4 = Pin(4).setOutput()
+p4.close()
+print("BUS_PIO_OK")
+""", board='hana')
+    check(r_pio.returncode == 0 and 'BUS_PIO_OK' in r_pio.stdout,
+          f'Pio test failed:\nSTDOUT:\n{r_pio.stdout}\nSTDERR:\n{r_pio.stderr}')
+
+    # 2. OLED board: SPI0 must be rejected, SPI1 (GP26/27/28) and I2C0 (GP0/1) and UART0 (GP28/29) work
+    r2 = run_inline("""
+let ok_spi0, _ = pcall(func() Spi(6, 7, 4) end)
+assert(not ok_spi0, "SPI0 must be blocked on Chaino_Oled")
+let spi1 = Spi(26, 27, 28, 1000000, 0)
+let r = spi1.transfer({0x12, 0x34})
+assert(r[0] == 0x12 and r[1] == 0x34, "SPI1 works on Chaino_Oled")
+spi1.close()
+
+let i2c = I2c(0, 1)
+assert(len(i2c.scan()) == 2, "I2C0 works on Chaino_Oled")
+i2c.close()
+
+let u = Uart(28, 29, 115200)
+u.write("oled-uart\\n")
+assert(u.readLine() == "oled-uart", "UART0 GP28/29 works on Chaino_Oled")
+u.close()
+print("BUS_PRIMITIVES_OLED_OK")
+""", board='oled')
+    check(r2.returncode == 0 and 'BUS_PRIMITIVES_OLED_OK' in r2.stdout,
+          f'Bus primitives OLED test failed:\nSTDOUT:\n{r2.stdout}\nSTDERR:\n{r2.stderr}')
+
+    # 3. I2C0 timeout & partial write fault recovery
+    for flt in ('timeout', 'partial'):
+        env_flt = dict(os.environ, SOFIA_SIM_I2C0_FAULT=flt)
+        rf = run_inline("""
+let i2c = I2c(0, 1)
+let ok1, _ = pcall(func() i2c.write(0x50, {0x00, 1, 2, 3}) end)
+assert(not ok1, "injected I2C fault must raise error")
+-- Next call succeeds after recovery
+let ok2 = i2c.write(0x50, {0x00, 0x42})
+assert(ok2 == 2, "I2C works after recovery")
+i2c.close()
+print("I2C_FAULT_RECOVERY_OK")
+""", board='hana', env=env_flt)
+        check(rf.returncode == 0 and 'I2C_FAULT_RECOVERY_OK' in rf.stdout,
+              f'I2C fault ({flt}) test failed:\nSTDOUT:\n{rf.stdout}\nSTDERR:\n{rf.stderr}')
+
+    print('  OK Global I2c, Spi, Uart, Pio contracts, OLED SPI0 guard & I2C fault recovery verified!', flush=True)
+
+
+def test_lib_mount_and_reference_drivers():
+    import shutil
+    print('[27/27] Testing --lib-dir virtual mount (Spec 7.3.1), byte-identical .sfc & lib.neopixel/lib.servo ...', flush=True)
+    hl_path = os.path.join(HERE, 'hostlist.txt')
+    with open(hl_path, 'r', encoding='utf-8') as f:
+        hl_text = f.read()
+
+    # 1. End-to-end execution of bundled lib.neopixel (via Pio) + lib.servo (via Pwm)
+    with tempfile.TemporaryDirectory(prefix='chaino-lib-run-') as td:
+        pio_trace = os.path.join(td, 'pio.log')
+        env_pio = dict(os.environ, SOFIA_SIM_PIO_TRACE=pio_trace)
+        r1 = run_inline("""
+import lib.neopixel as np
+import lib.servo as sv
+
+assert(np.GRB == 10 and np.RGB == 11 and np.GRBW == 12 and np.RGBW == 13, "lib.neopixel order constants")
+let strip = np.Neopixel(16, 2, np.GRB)
+assert(strip.getCount() == 2 and strip.getBrightness() == 1.0)
+strip.set(0, 100, 200, 50)
+strip.setBrightness(0.5)
+strip.show()
+let c0 = strip.get(0)
+assert(c0[0] == 100 and c0[1] == 200 and c0[2] == 50)
+strip.close()
+
+let s = sv.Servo(15)
+assert(s.getAngle() == 90)
+s.setAngle(0)
+assert(s.getAngle() == 0)
+s.setAngle(180)
+assert(s.getAngle() == 180)
+s.setPulseUs(1500)
+assert(s.getAngle() > 89 and s.getAngle() < 91)
+s.close()
+
+print("LIB_DRIVERS_OK")
+""", board='hana', env=env_pio)
+        check(r1.returncode == 0 and 'LIB_DRIVERS_OK' in r1.stdout,
+              f'lib.neopixel / lib.servo run failed:\nSTDOUT:\n{r1.stdout}\nSTDERR:\n{r1.stderr}')
+        check('warning:' not in r1.stderr, f'Unexpected compiler warning (shadowing?):\n{r1.stderr}')
+        with open(pio_trace, 'r', encoding='utf-8') as tf:
+            tr = tf.read()
+        # GRB(100,200,50) @ 0.5 -> G=100(0x64), R=50(0x32), B=25(0x19) -> 0x64321900
+        check('0x64321900' in tr, f'lib.neopixel PIO trace missing expected WS2812 word 0x64321900:\n{tr}')
+
+    # 2. Mounted --lib-dir must produce BYTE-FOR-BYTE IDENTICAL .sfc as copying into project lib/
+    with tempfile.TemporaryDirectory(prefix='chaino-lib-eq-') as td:
+        d_mount = os.path.join(td, 'mounted')
+        d_copy = os.path.join(td, 'copied')
+        os.makedirs(d_mount)
+        os.makedirs(os.path.join(d_copy, 'lib'))
+        shutil.copytree(os.path.join(HERE, 'lib', 'neopixel'), os.path.join(d_copy, 'lib', 'neopixel'))
+        shutil.copytree(os.path.join(HERE, 'lib', 'servo'), os.path.join(d_copy, 'lib', 'servo'))
+        src = 'import lib.neopixel as np\nimport lib.servo as sv\nlet a = np.Neopixel(16, 1)\nlet b = sv.Servo(15)\na.close()\nb.close()\n'
+        sf_mount = os.path.join(d_mount, 'main.sf')
+        sf_copy = os.path.join(d_copy, 'main.sf')
+        with open(sf_mount, 'w', encoding='utf-8') as f:
+            f.write(src)
+        with open(sf_copy, 'w', encoding='utf-8') as f:
+            f.write(src)
+        sfc_mount = chaino.compile_sf(sf_mount, hl_text)
+        sfc_copy = chaino.compile_sf(sf_copy, hl_text)
+        check(sfc_mount == sfc_copy,
+              f'Mounted --lib-dir .sfc ({len(sfc_mount)}B) differs from copied lib/ .sfc ({len(sfc_copy)}B)')
+
+    # 3. Project lib/ override & Spec 7.3.1 case-mismatch error preservation
+    with tempfile.TemporaryDirectory(prefix='chaino-lib-err-') as td:
+        os.makedirs(os.path.join(td, 'lib', 'NeoPixel'))
+        with open(os.path.join(td, 'lib', 'NeoPixel', 'main.sf'), 'w', encoding='utf-8') as f:
+            f.write('const X = 1\n')
+        sf = os.path.join(td, 'main.sf')
+        with open(sf, 'w', encoding='utf-8') as f:
+            f.write('import lib.neopixel\n')
+        hl_tmp = os.path.join(td, 'hl.txt')
+        with open(hl_tmp, 'w', encoding='utf-8') as f:
+            f.write(hl_text)
+        r_case = subprocess.run(
+            [sys.executable, '-X', 'utf8', chaino.COMPILER, '--host-list', hl_tmp,
+             '--lib-dir', os.path.join(HERE, 'lib'), '--save', os.path.join(td, 'out.sfc'), sf],
+            cwd=td, capture_output=True, text=True, encoding='utf-8',
+        )
+        check(r_case.returncode != 0 and 'differs in case' in r_case.stderr,
+              f'Expected Spec 7.3.1 case error when project has lib/NeoPixel, got rc={r_case.returncode} stderr={r_case.stderr}')
+
+    # 4. onExit(fn) LIFO order, unregister, error isolation & loop reuse (>32 open/close cycles)
+    r_exit = run_inline("""
+import lib.servo as sv
+
+let id1 = onExit(func() print("EXIT_1") end)
+let id2 = onExit(func() print("EXIT_2_SHOULD_NOT_RUN") end)
+let id3 = onExit(func() error("boom inside exit hook") end)
+let id4 = onExit(func() print("EXIT_4") end)
+onExit(id2)
+onExit(id2)  -- idempotent unregister
+
+-- 40 open/close cycles must never exhaust the 32-hook table
+for _ = 1, 40 do
+    let s = sv.Servo(15)
+    s.close()
+end
+print("MAIN_DONE")
+""", board='hana')
+    check(r_exit.returncode == chaino.EXIT_CLEANUP_WARN and 'LOCAL_CLEANUP_FAILED' in r_exit.stderr,
+          f'onExit contract test failed:\nSTDOUT:\n{r_exit.stdout}\nSTDERR:\n{r_exit.stderr}')
+    lines_ex = [ln.strip() for ln in r_exit.stdout.splitlines() if ln.strip()]
+    check('EXIT_2_SHOULD_NOT_RUN' not in lines_ex, f'Unregistered hook ran: {lines_ex}')
+    check(lines_ex == ['MAIN_DONE', 'EXIT_4', 'EXIT_1'], f'Expected LIFO [MAIN_DONE, EXIT_4, EXIT_1], got {lines_ex}')
+
+    # 5a. lib.neopixel auto-blackout on normal exit WITHOUT explicit strip.close()
+    with tempfile.TemporaryDirectory(prefix='chaino-auto-blk-') as td:
+        pio_trace = os.path.join(td, 'pio_auto.log')
+        env_pio = dict(os.environ, SOFIA_SIM_PIO_TRACE=pio_trace)
+        r_blk = run_inline("""
+import lib.neopixel as np
+let strip = np.Neopixel(16, 1)
+strip.fill(255, 0, 0)
+strip.show()
+-- intentionally no strip.close()
+""", board='hana', env=env_pio)
+        check(r_blk.returncode == 0, f'Auto-blackout normal exit failed:\n{r_blk.stdout}\n{r_blk.stderr}')
+        with open(pio_trace, 'r', encoding='utf-8') as tf:
+            tr_lines = [ln.strip() for ln in tf.read().splitlines() if ln.strip()]
+        idx_lit = max((i for i, ln in enumerate(tr_lines) if '0x00FF0000' in ln), default=-1)
+        idx_off = max((i for i, ln in enumerate(tr_lines) if '0x00000000' in ln), default=-1)
+        check(idx_lit >= 0 and idx_off > idx_lit,
+              f'Expected automatic blackout 0x00000000 after 0x00FF0000 on normal exit:\n{tr_lines}')
+
+        # 5b. lib.neopixel auto-blackout even when interrupted by STOP
+        pio_stop = os.path.join(td, 'pio_stop.log')
+        sf_stop = os.path.join(td, 'neo_stop.sf')
+        with open(sf_stop, 'w', encoding='utf-8') as f:
+            f.write("""
+import lib.neopixel as np
+let strip = np.Neopixel(16, 64)
+strip.fill(0, 255, 0)
+strip.show()
+print("NEO_LIT")
+sleep(3000)
+""")
+        tx = chaino.SimTransport(board='hana', role='master',
+                                 env=dict(os.environ, SOFIA_SIM_PIO_TRACE=pio_stop))
+        try:
+            cl = chaino.ChainoClient(tx)
+            hl = cl.get_hostlist()
+            sfc = chaino.compile_sf(sf_stop, hl)
+            ver, _ = chaino.parse_sfc_header(sfc)
+            slot = cl.upload_sfc(sfc, sfc_ver=ver)
+            stop_sent = {'yes': False}
+
+            def on_out(t, d):
+                if 'NEO_LIT' in t and not stop_sent['yes']:
+                    stop_sent['yes'] = True
+                    cl.send(chaino.PKT_STOP)
+
+            cl.stdout_cb = on_out
+            cl.run_slot(slot)
+            cl.monitor_until_idle(stop_on_sigint=False)
+            check(stop_sent['yes'], 'NEO_LIT never arrived before STOP')
+        finally:
+            tx.close()
+        with open(pio_stop, 'r', encoding='utf-8') as tf:
+            st_lines = [ln.strip() for ln in tf.read().splitlines() if ln.strip()]
+        idx_lit2 = max((i for i, ln in enumerate(st_lines) if '0xFF000000' in ln), default=-1)
+        idx_off2 = max((i for i, ln in enumerate(st_lines) if '0x00000000' in ln), default=-1)
+        check(idx_lit2 >= 0 and idx_off2 > idx_lit2 and
+              sum('0x00000000' in line for line in st_lines[idx_lit2 + 1:]) == 64,
+              f'Expected automatic blackout 0x00000000 after 0xFF000000 on STOP:\n{st_lines}')
+
+    print('  OK --lib-dir virtual mount, onExit LIFO/STOP auto-blackout & lib.neopixel/lib.servo verified!', flush=True)
+
+
+def test_runtime_cleanup_and_events():
+    print('[28/30] Independent device cleanup, loop service, admission and error identity', flush=True)
+    with tempfile.TemporaryDirectory(prefix='chaino-lifecycle-') as td:
+        for hook in ['sleep(500)', 'while true do end']:
+            trace = os.path.join(td, 'blackout.log')
+            if os.path.exists(trace):
+                os.unlink(trace)
+            path = os.path.join(td, 'main.sf')
+            with open(path, 'w', encoding='utf8') as f:
+                f.write("""
+import lib.neopixel as np
+let n = np.Neopixel(15, 256)
+n.fill(255,0,0)
+n.show()
+onExit(func() print("SKIPPED") end)
+onExit(func() """ + hook + """ end)
+""")
+            r = subprocess.run([sys.executable, 'chaino.py', '--sim', '--board', 'hana', path],
+                               cwd=HERE, env=dict(os.environ, SOFIA_SIM_PIO_TRACE=trace),
+                               capture_output=True, text=True, encoding='utf8', timeout=8)
+            check(r.returncode == chaino.EXIT_CLEANUP_WARN and 'timeouts=1, skipped=1' in r.stderr,
+                  f'Unbounded or silent hook failure: {r}')
+            with open(trace, encoding='utf8') as f:
+                words = [line.split()[-1] for line in f if ' TX ' in line]
+            check(words[-512:] == ['0x00FF0000'] * 256 + ['0x00000000'] * 256,
+                  'device budget did not survive user timeout')
+    r = run_inline("""
+import chaino as ch
+import lib.servo as sv
+import lib.neopixel as np
+let last = 0
+for _ = 1,32 do
+    onExit(func() end)
+    last = ch.onDeviceExit(func() end)
+end
+let ok, _ = pcall(func() sv.Servo(15) end)
+assert(not ok)
+let ok2, _ = pcall(func() np.Neopixel(15, 1) end)
+assert(not ok2)
+let p = Pin(15)
+ch.onDeviceExit(last)
+for _ = 1,40 do
+    let bad, _ = pcall(func() sv.Servo(15) end)
+    assert(not bad)
+end
+p.close()
+let servo = sv.Servo(15)
+servo.close()
+let strip = np.Neopixel(15,1)
+strip.close()
+""")
+    check(r.returncode == 0, f'constructor rollback failed: {r.stderr}')
+    r = run_inline("""
+onExit(func() print("CLEANED") end)
+error("sensor: not enough memory on device")
+""")
+    check('RUNTIME_ERROR' in r.stderr and 'CLEANED' in r.stdout and 'LOAD_OOM' not in r.stderr, str(r))
+    r = run_inline("""
+let got = false
+let p = Pin(14).setInput(PULL_UP).onChange(func(_) got = true end)
+let x = 0
+for i = 1,50000 do x = x + i end
+assert(got and x == 1250025000)
+p.close()
+""", env=dict(os.environ, SOFIA_SIM_PIN_PULSE='14'))
+    check(r.returncode == 0, f'compute-loop callback: {r.stderr}')
+    r = run_inline(r"""
+let u = Uart(0,1)
+let block = {}
+for _ = 1,511 do block:push(65) end
+u.write(block)
+u.write('\n')
+let ok, msg = pcall(func() u.readLine() end)
+assert(not ok and msg:contains("buffer full"))
+assert(u.available() == 0 and u.getErrors().overflow == 1)
+u.write('ok\n')
+assert(u.readLine() == 'ok')
+""")
+    check(r.returncode == 0, f'UART full ring recovery: {r.stderr}')
+
+
+def test_stopping_and_diagnostics():
+    print('[29/30] STOPPING, diagnostics, serial output ordering', flush=True)
+    with tempfile.TemporaryDirectory(prefix='chaino-diag-') as td:
+        tx = chaino.SimTransport(board='hana')
+        try:
+            c = chaino.ChainoClient(tx)
+            check('diagnostics' not in c.hello(ext=False), 'legacy INFO changed')
+            path = os.path.join(td, 'check.sf')
+            with open(path, 'w', encoding='utf8') as f:
+                f.write("""
+import lib.neopixel as np
+let a = np.Neopixel(15,1)
+let b = np.Neopixel(14,1)
+let p = Pwm(4,50)
+p.setDuty(0.5)
+onExit(func()
+    print("EXITING")
+    sleep(110)
+    print("LAST")
+end)
+""")
+            sfc = chaino.compile_sf(path, c.get_hostlist())
+            slot = c.upload_sfc(sfc, sfc_ver=chaino.parse_sfc_header(sfc)[0])
+            c.run_slot(slot)
+            output = []
+            status = {}
+            def on_output(text, _):
+                output.append(text)
+                if 'EXITING' in text:
+                    status.update(c.hello())
+                    seq = c.send(chaino.PKT_RUN)
+                    _, _, nack = c.wait_for({chaino.PKT_NACK}, seq=seq, timeout=1.0)
+                    check(nack[:2] == bytes([chaino.PKT_RUN, 0xFB]), 'RUN not busy in STOPPING')
+            c.stdout_cb = on_output
+            check(c.monitor_until_idle(stop_on_sigint=False) == 0, 'monitor failed')
+            check(status.get('state') == 'STOPPING' and 'LAST' in ''.join(output), str(status))
+            done = c.hello()
+            d = done['diagnostics']
+            check(done['state'] == 'IDLE' and d['mem_peak'] >= d['mem_used'] > 0
+                  and d['largest_free'] > 0 and d['pio_words'] == 4 and d['pio_mask'] == 3
+                  and d['owners'][15] == 9 and d['owners'][4] == 3 and d['pwm_mask'] == 4,
+                  f'invalid final snapshot: {done}')
+        finally:
+            tx.close()
+
+
+def test_heartbeat_expiry():
+    print('[30/30] Lease renewal in sleep and computation, master power loss and reconnect', flush=True)
+    bus = VirtualI2CBus()
+    slave = master = None
+    try:
+        slave = chaino.SimTransport(board='hana', role='slave', addr=0x41, i2c_bus=bus.spec)
+        check(bus.wait_slave(0x41), 'no slave')
+        sc = chaino.ChainoClient(slave)
+        master = chaino.SimTransport(board='hana', i2c_bus=bus.spec)
+        mc = chaino.ChainoClient(master)
+        with tempfile.TemporaryDirectory(prefix='chaino-heartbeat-') as td:
+            path = os.path.join(td, 'main.sf')
+            with open(path, 'w', encoding='utf8') as f:
+                f.write("""
+import hana
+let node = hana.Hana(0x41)
+let pin = node.Pin(15).setOutput(true)
+sleep(2300)
+assert(pin.read())
+while true do end
+""")
+            sfc = chaino.compile_sf(path, mc.get_hostlist())
+            slot = mc.upload_sfc(sfc, sfc_ver=chaino.parse_sfc_header(sfc)[0])
+            mc.run_slot(slot)
+            time.sleep(4.9)
+            check(sc.hello()['diagnostics']['owners'][15] == 1, 'lease lost during normal run')
+            check(sum(op == 8 for _, op, _, _ in bus.get_op_log()) >= 7, 'heartbeats missing')
+            master._proc.kill()  # abrupt power loss, no SESSION_END
+            master.close()
+            master = None
+            time.sleep(2.55)
+            check(sc.hello()['diagnostics']['owners'][15] == 0, 'slave held GP15 after lease expiry')
+            check(not any(op == 6 for _, op, _, _ in bus.get_op_log()), 'test did not simulate power loss')
+            r = run_inline('import hana\nlet n = hana.Hana(0x41)\nn.Pin(15).setOutput(false)\n',
+                           env=dict(os.environ, SOFIA_SIM_I2C_BUS=bus.spec))
+            check(r.returncode == 0, f'reconnect: {r.stderr}')
+    finally:
+        if master: master.close()
+        if slave: slave.close()
+        bus.close()
 
 
 def main():
@@ -2533,7 +3121,12 @@ def main():
     test_global_core_utils()
     test_oled_row_refresh()
     test_global_io_classes_and_constants()
-    print('\nALL 25 CHAINO TEST SUITES PASSED!', flush=True)
+    test_bus_primitives_i2c_spi_uart_pio()
+    test_lib_mount_and_reference_drivers()
+    test_runtime_cleanup_and_events()
+    test_stopping_and_diagnostics()
+    test_heartbeat_expiry()
+    print('\nALL 30 CHAINO TEST SUITES PASSED!', flush=True)
 
 
 if __name__ == '__main__':

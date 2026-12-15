@@ -25,6 +25,7 @@ typedef struct rp_Pool {
     void *head; /* internal block list */
 } rp_Pool;
 
+size_t rp_pool_largest_free(const rp_Pool *pool);
 void rp_pool_init(rp_Pool *pool, void *mem, size_t capacity);
 void *rp_alloc_cb(void *ud, void *ptr, size_t oldsize, size_t newsize);
 

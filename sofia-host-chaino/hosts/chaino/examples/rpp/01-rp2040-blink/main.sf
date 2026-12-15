@@ -4,7 +4,7 @@ import rpp
 let mcu = rpp.Rp2040()
 print("MCU:", mcu.who(), "fw:", mcu.getVersion())
 
-let led = mcu.Pin(15, rpp.OUT)
+let led = mcu.Pin(15).setOutput()
 for _ = 1, 5 do
     led.write(true)
     sleep(80)

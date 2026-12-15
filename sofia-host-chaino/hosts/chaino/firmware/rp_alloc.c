@@ -191,3 +191,10 @@ void *rp_alloc_cb(void *ud, void *ptr, size_t oldsize, size_t newsize) {
     pool_free(pool, ptr);
     return np;
 }
+
+size_t rp_pool_largest_free(const rp_Pool *pool) {
+    size_t max = 0;
+    for (const rp_Block *b = pool->head; b; b = b->next)
+        if (!is_used(b) && b->size > max) max = b->size;
+    return max;
+}

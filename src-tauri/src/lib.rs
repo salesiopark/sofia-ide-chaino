@@ -359,7 +359,7 @@ async fn chaino_stop(
                 Ok(warnings) => ActionResult {
                     ok: true,
                     message: format!(
-                        "마스터 보드는 중단되었으나 일부 슬레이브 정리 경고: {}",
+                        "마스터 보드는 중단되었으나 장치 정리 경고: {}",
                         warnings.join("; ")
                     ),
                 },
@@ -405,7 +405,7 @@ async fn chaino_erase(
                 },
                 Ok(warnings) => ActionResult {
                     ok: true,
-                    message: format!("Flash 초기화 완료 (슬레이브 정리 경고: {})", warnings.join("; ")),
+                    message: format!("Flash 초기화 완료 (장치 정리 경고: {})", warnings.join("; ")),
                 },
                 Err(e) => ActionResult {
                     ok: false,
@@ -508,6 +508,7 @@ async fn chaino_compile_only(
             &hostlist,
             &paths.python_exe,
             &paths.compiler_py,
+            Some(&paths.lib_dir),
         ) {
             Ok(c) => Ok(CompileOnlyResult {
                 ok: true,
@@ -582,7 +583,13 @@ fn run_with_transport<T: Transport>(
         format!("[chaino] 컴파일 중: {}\n", sf_path.display()),
         "info",
     );
-    let compiled = match compile_sf(sf_path, &hostlist, &paths.python_exe, &paths.compiler_py) {
+    let compiled = match compile_sf(
+        sf_path,
+        &hostlist,
+        &paths.python_exe,
+        &paths.compiler_py,
+        Some(&paths.lib_dir),
+    ) {
         Ok(c) => {
             let _ = app.emit(
                 "chaino:diagnostics",
@@ -659,6 +666,8 @@ fn run_with_transport<T: Transport>(
                     "[chaino {}] {} — 원격 슬레이브 출력이 유지되고 있을 수 있습니다.\n",
                     kind, message
                 )
+            } else if code == chaino::proto::ERR_LOCAL_CLEANUP {
+                format!("[chaino {}] {} — 종료 훅과 장치 출력을 확인하세요.\n", kind, message)
             } else {
                 format!("[chaino {}] {}\n", kind, message)
             };
@@ -779,7 +788,7 @@ fn chaino_run_file(
                 } else if code == 3 {
                     emit_out(
                         &app_clone,
-                        "[chaino] 종료됨 (경고: 일부 슬레이브 원격 정리 실패)\n",
+                        "[chaino] 종료됨 (장치 또는 종료 훅 정리 경고)\n",
                         "stderr",
                     );
                 } else {

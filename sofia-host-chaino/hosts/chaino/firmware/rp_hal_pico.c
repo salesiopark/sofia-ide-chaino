@@ -1,5 +1,6 @@
 /* Pico SDK Hardware Abstraction Layer implementation for Chaino RP2040 firmware
    (Pin, Adc[GP26..28 or GP26..29], Pwm, Tone, Neopixel, I2C1 Master/Slave, Flash Slot & Config A/B). */
+#include <stdio.h>
 #include <string.h>
 #include "pico/stdlib.h"
 #include "pico/flash.h"
@@ -16,8 +17,10 @@
 #include "hardware/pwm.h"
 #include "hardware/spi.h"
 #include "hardware/structs/i2c.h"
+#include "hardware/structs/uart.h"
 #include "hardware/sync.h"
 #include "hardware/timer.h"
+#include "hardware/uart.h"
 
 #ifdef CYW43_WL_GPIO_LED_PIN
 #include "pico/cyw43_arch.h"
@@ -26,6 +29,7 @@
 #include "chaino_oled_engine.h"
 #include "rp_hal.h"
 #include "rp_seed.h"
+#include "rp_host.h"
 
 extern volatile uint8_t g_rp_stop_flag;
 
@@ -67,16 +71,26 @@ uint64_t rp_hal_micros(void) {
     return time_us_64();
 }
 
-void rp_hal_sleep_ms_step(uint32_t ms) {
-    uint64_t end = time_us_64() + (uint64_t)ms * 1000u;
-    while (!g_rp_stop_flag && time_us_64() < end) {
+void rp_hal_sleep_us_step(uint32_t us) {
+    uint64_t end = time_us_64() + (uint64_t)us;
+    while (!rp_hal_stop_requested() && time_us_64() < end) {
 #if CH_HAS_LOCAL_OLED
         chaino_oled_service(time_us_64());
 #endif
         tight_loop_contents();
-        if (time_us_64() + 1000u < end)
-            sleep_us(500);
+        uint64_t now = time_us_64();
+        if (now < end) {
+            uint64_t rem = end - now;
+            if (rem > 1000u)
+                sleep_us(500);
+            else if (rem > 50u)
+                sleep_us((uint32_t)(rem / 2u));
+        }
     }
+}
+
+void rp_hal_sleep_ms_step(uint32_t ms) {
+    rp_hal_sleep_us_step(ms * 1000u);
 }
 
 void rp_hal_delay_ms_raw(uint32_t ms) {
@@ -84,7 +98,47 @@ void rp_hal_delay_ms_raw(uint32_t ms) {
         sleep_ms(ms);
 }
 
+static volatile uint8_t g_exit_active = 0;
+static volatile uint8_t g_exit_timed_out = 0;
+static uint64_t g_exit_deadline_us;
+static alarm_id_t g_exit_alarm_id = -1;
+
+typedef struct sf_State sf_State;
+extern void sf_request_stop(sf_State *S);
+
+static int64_t exit_hook_alarm_cb(alarm_id_t id, void *user_data) {
+    (void)id;
+    g_exit_timed_out = 1;
+    if (user_data != NULL) {
+        sf_request_stop((sf_State *)user_data);
+    }
+    return 0;
+}
+
+void rp_hal_begin_exit_hooks(void *vm_state, uint32_t budget_ms) {
+    g_exit_timed_out = 0;
+    g_exit_deadline_us = time_us_64() + (uint64_t)budget_ms * 1000u;
+    g_exit_active = 1;
+    __dmb();
+    if (budget_ms > 0u) {
+        g_exit_alarm_id = add_alarm_in_ms(budget_ms, exit_hook_alarm_cb, vm_state, true);
+    }
+}
+
+void rp_hal_end_exit_hooks(void) {
+    if (g_exit_alarm_id >= 0) {
+        cancel_alarm(g_exit_alarm_id);
+        g_exit_alarm_id = -1;
+    }
+    g_exit_active = 0;
+    g_exit_timed_out = 0;
+    __dmb();
+}
+
 int rp_hal_stop_requested(void) {
+    if (g_exit_active)
+        /* The monotonic deadline also covers an exhausted SDK alarm pool. */
+        return g_exit_timed_out != 0 || time_us_64() >= g_exit_deadline_us;
     return g_rp_stop_flag != 0;
 }
 
@@ -217,13 +271,15 @@ void rp_hal_gpio_write(uint32_t pin, int value) {
     gpio_put(pin, value ? 1 : 0);
 }
 
-int rp_hal_gpio_irq_enable(uint32_t pin, int enable) {
+int rp_hal_gpio_irq_enable(uint32_t pin, uint32_t edge_mask) {
+    uint32_t mask = edge_mask & (GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL);
     if (pin >= 30u)
         return -1;
-    if (enable) {
-        gpio_set_irq_enabled_with_callback(pin, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL, true, gpio_irq_cb);
-    } else {
-        gpio_set_irq_enabled(pin, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL, false);
+    /* Clear all edge enables first so switching e.g. BOTH -> RISING doesn't leave FALL armed */
+    gpio_set_irq_enabled(pin, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL, false);
+    if (mask != 0u) {
+        gpio_acknowledge_irq(pin, GPIO_IRQ_EDGE_RISE | GPIO_IRQ_EDGE_FALL);
+        gpio_set_irq_enabled_with_callback(pin, mask, true, gpio_irq_cb);
     }
     return 0;
 }
@@ -949,3 +1005,606 @@ void rp_hal_oled_hw_set_rotation(int rot180) { (void)rot180; }
 void rp_hal_oled_hw_send_page(uint8_t page, const uint8_t data[128]) { (void)page; (void)data; }
 
 #endif
+
+/* ---------------- User I2C0 Master HAL ---------------- */
+
+int rp_hal_user_i2c_open(uint32_t sda, uint32_t scl, uint32_t req_hz, uint32_t *out_actual_hz) {
+    if (sda >= 30u || scl >= 30u) return CH_I2C_ERR_BUS;
+    uint32_t actual = i2c_init(i2c0, req_hz);
+    gpio_set_function(sda, GPIO_FUNC_I2C);
+    gpio_set_function(scl, GPIO_FUNC_I2C);
+    gpio_pull_up(sda);
+    gpio_pull_up(scl);
+    if (out_actual_hz) *out_actual_hz = actual;
+    return CH_I2C_OK;
+}
+
+int rp_hal_user_i2c_set_freq(uint32_t req_hz, uint32_t *out_actual_hz) {
+    uint32_t actual = i2c_set_baudrate(i2c0, req_hz);
+    if (out_actual_hz) *out_actual_hz = actual;
+    return CH_I2C_OK;
+}
+
+void rp_hal_user_i2c_close(uint32_t sda, uint32_t scl) {
+    i2c_deinit(i2c0);
+    if (sda < 30u) { gpio_deinit(sda); gpio_pull_down(sda); }
+    if (scl < 30u) { gpio_deinit(scl); gpio_pull_down(scl); }
+}
+
+static uint32_t limit_exit_io(uint32_t timeout_us) {
+    if (!g_exit_active) return timeout_us;
+    uint64_t now = time_us_64();
+    if (now >= g_exit_deadline_us) return 1;
+    uint64_t left = g_exit_deadline_us - now;
+    return left < timeout_us ? (uint32_t)left : timeout_us;
+}
+
+int rp_hal_user_i2c_write(uint8_t addr, const uint8_t *data, size_t len, int nostop, uint32_t timeout_us) {
+    int rc = i2c_write_timeout_us(i2c0, addr, data, len, nostop != 0, limit_exit_io(timeout_us));
+    if (rc >= 0) return rc;
+    if (rc == PICO_ERROR_TIMEOUT) return CH_I2C_ERR_TIMEOUT;
+    if (rc == PICO_ERROR_GENERIC) return CH_I2C_ERR_NACK;
+    return CH_I2C_ERR_BUS;
+}
+
+int rp_hal_user_i2c_read(uint8_t addr, uint8_t *out, size_t len, int nostop, uint32_t timeout_us) {
+    int rc = i2c_read_timeout_us(i2c0, addr, out, len, nostop != 0, limit_exit_io(timeout_us));
+    if (rc >= 0) return rc;
+    if (rc == PICO_ERROR_TIMEOUT) return CH_I2C_ERR_TIMEOUT;
+    if (rc == PICO_ERROR_GENERIC) return CH_I2C_ERR_NACK;
+    return CH_I2C_ERR_BUS;
+}
+
+int rp_hal_user_i2c_recover(uint32_t sda, uint32_t scl, uint32_t baud_hz, uint32_t *out_actual_hz) {
+    if (sda >= 30u || scl >= 30u) return CH_I2C_ERR_BUS;
+    i2c_deinit(i2c0);
+
+    gpio_init(sda);
+    gpio_init(scl);
+    gpio_set_dir(sda, GPIO_IN);
+    gpio_set_dir(scl, GPIO_IN);
+    gpio_pull_up(sda);
+    gpio_pull_up(scl);
+
+    /* Wait up to 2 ms for SCL to release */
+    uint64_t t0 = time_us_64();
+    while (!gpio_get(scl)) {
+        if (time_us_64() - t0 > 2000u) {
+            (void)rp_hal_user_i2c_open(sda, scl, baud_hz, out_actual_hz);
+            return CH_I2C_ERR_BUS;
+        }
+        sleep_us(20);
+    }
+
+    /* Up to 9 open-drain SCL clocks if SDA is stuck LOW (NXP UM10204 §3.1.16) */
+    for (int i = 0; i < 9 && !gpio_get(sda); i++) {
+        gpio_put(scl, 0);
+        gpio_set_dir(scl, GPIO_OUT);
+        sleep_us(6);
+        gpio_set_dir(scl, GPIO_IN);
+        sleep_us(6);
+    }
+
+    /* Generate STOP: SDA LOW -> SCL HIGH -> SDA HIGH */
+    gpio_put(sda, 0);
+    gpio_set_dir(sda, GPIO_OUT);
+    sleep_us(6);
+    gpio_set_dir(scl, GPIO_IN);
+    sleep_us(6);
+    gpio_set_dir(sda, GPIO_IN);
+    sleep_us(6);
+
+    int ok = (gpio_get(sda) && gpio_get(scl));
+    if (rp_hal_user_i2c_open(sda, scl, baud_hz, out_actual_hz) != CH_I2C_OK)
+        return CH_I2C_ERR_BUS;
+    return ok ? CH_I2C_OK : CH_I2C_ERR_BUS;
+}
+
+/* ---------------- User SPI0/SPI1 Master HAL ---------------- */
+
+uint32_t rp_hal_spi_min_hz(void) {
+    uint32_t peri = clock_get_hz(clk_peri);
+    /* RP2040 PL022 max divider is prescale(254) * postdiv(256) = 65024 */
+    uint32_t hw_min = (peri + 65023u) / 65024u;
+    return hw_min < 2000u ? 2000u : hw_min;
+}
+
+uint32_t rp_hal_spi_max_hz(void) {
+    uint32_t half = clock_get_hz(clk_peri) / 2u;
+    return half > 25000000u ? 25000000u : half;
+}
+
+int rp_hal_spi_open(uint8_t inst, uint32_t sck, int32_t mosi, int32_t miso,
+                    uint32_t req_hz, uint8_t mode, uint32_t *out_actual_hz) {
+    if (inst > 1u || sck >= 30u || mode > 3u) return -1;
+    spi_inst_t *s = inst ? spi1 : spi0;
+    uint32_t actual = spi_init(s, req_hz);
+    spi_set_format(s, 8u,
+                   (mode & 2u) ? SPI_CPOL_1 : SPI_CPOL_0,
+                   (mode & 1u) ? SPI_CPHA_1 : SPI_CPHA_0,
+                   SPI_MSB_FIRST);
+    gpio_set_function(sck, GPIO_FUNC_SPI);
+    if (mosi >= 0 && mosi < 30) gpio_set_function((uint32_t)mosi, GPIO_FUNC_SPI);
+    if (miso >= 0 && miso < 30) gpio_set_function((uint32_t)miso, GPIO_FUNC_SPI);
+    if (out_actual_hz) *out_actual_hz = actual;
+    return 0;
+}
+
+int rp_hal_spi_set_freq(uint8_t inst, uint32_t req_hz, uint32_t *out_actual_hz) {
+    if (inst > 1u) return -1;
+    spi_inst_t *s = inst ? spi1 : spi0;
+    uint32_t actual = spi_set_baudrate(s, req_hz);
+    if (out_actual_hz) *out_actual_hz = actual;
+    return 0;
+}
+
+int rp_hal_spi_transfer(uint8_t inst, const uint8_t *tx, uint8_t *rx, size_t len, uint8_t fill_byte) {
+    if (inst > 1u) return -1;
+    spi_inst_t *s = inst ? spi1 : spi0;
+    size_t off = 0;
+    while (off < len) {
+        if (rp_hal_stop_requested()) return -2;
+        size_t chunk = len - off;
+        rp_host_keepalive();
+        if (chunk > RP_SPI_CHUNK_BYTES) chunk = RP_SPI_CHUNK_BYTES;
+        if (tx && rx) {
+            spi_write_read_blocking(s, tx + off, rx + off, chunk);
+        } else if (tx) {
+            spi_write_blocking(s, tx + off, chunk);
+        } else if (rx) {
+            spi_read_blocking(s, fill_byte, rx + off, chunk);
+        }
+        off += chunk;
+#if CH_HAS_LOCAL_OLED
+        chaino_oled_service(time_us_64());
+#endif
+    }
+    return 0;
+}
+
+void rp_hal_spi_close(uint8_t inst, uint32_t sck, int32_t mosi, int32_t miso) {
+    if (inst <= 1u) {
+        spi_deinit(inst ? spi1 : spi0);
+    }
+    if (sck < 30u) { gpio_deinit(sck); gpio_pull_down(sck); }
+    if (mosi >= 0 && mosi < 30) { gpio_deinit((uint32_t)mosi); gpio_pull_down((uint32_t)mosi); }
+    if (miso >= 0 && miso < 30) { gpio_deinit((uint32_t)miso); gpio_pull_down((uint32_t)miso); }
+}
+
+/* ---------------- User UART0/UART1 HAL (512B SPSC RX Ring + IRQ) ---------------- */
+
+typedef struct UartRingState {
+    uint8_t  buf[RP_UART_RING_CAP];
+    volatile uint32_t head;
+    volatile uint32_t tail;
+    volatile rp_UartErrors err;
+    uint8_t  irq_installed;
+} UartRingState;
+
+static UartRingState g_uart_rx[2];
+
+static void uart_irq_service(uint8_t inst) {
+    uart_inst_t *u = inst ? uart1 : uart0;
+    uart_hw_t *hw = uart_get_hw(u);
+    UartRingState *r = &g_uart_rx[inst];
+
+    while (!(hw->fr & UART_UARTFR_RXFE_BITS)) {
+        uint32_t dr = hw->dr;
+        if (dr & UART_UARTDR_OE_BITS) r->err.overrun++;
+        if (dr & UART_UARTDR_FE_BITS) r->err.frame++;
+        if (dr & UART_UARTDR_PE_BITS) r->err.parity++;
+        if (dr & UART_UARTDR_BE_BITS) r->err.brk++;
+
+        uint32_t head = r->head;
+        uint32_t next = (head + 1u) & (RP_UART_RING_CAP - 1u);
+        if (next == r->tail) {
+            r->err.overflow++;
+        } else {
+            r->buf[head] = (uint8_t)(dr & 0xFFu);
+            __dmb();
+            r->head = next;
+        }
+    }
+}
+
+static void uart0_irq_handler(void) { uart_irq_service(0u); }
+static void uart1_irq_handler(void) { uart_irq_service(1u); }
+
+int rp_hal_uart_open(uint8_t inst, int32_t tx, int32_t rx, uint32_t req_baud, uint32_t *out_actual_baud) {
+    if (inst > 1u) return -1;
+    uart_inst_t *u = inst ? uart1 : uart0;
+    uint irq_num = inst ? UART1_IRQ : UART0_IRQ;
+    irq_handler_t handler = inst ? uart1_irq_handler : uart0_irq_handler;
+
+    memset(&g_uart_rx[inst], 0, sizeof g_uart_rx[inst]);
+    uint32_t actual = uart_init(u, req_baud);
+    uart_set_hw_flow(u, false, false);
+    uart_set_format(u, 8u, 1u, UART_PARITY_NONE);
+    uart_set_fifo_enabled(u, true);
+
+    if (tx >= 0 && tx < 30) {
+        gpio_set_function((uint32_t)tx, GPIO_FUNC_UART);
+    }
+    if (rx >= 0 && rx < 30) {
+        gpio_set_function((uint32_t)rx, GPIO_FUNC_UART);
+        gpio_pull_up((uint32_t)rx); /* avoid floating BREAK flood */
+        irq_set_exclusive_handler(irq_num, handler);
+        irq_set_enabled(irq_num, true);
+        uart_set_irq_enables(u, true, false);
+        g_uart_rx[inst].irq_installed = 1;
+    }
+
+    if (out_actual_baud) *out_actual_baud = actual;
+    return 0;
+}
+
+int rp_hal_uart_set_baud(uint8_t inst, uint32_t req_baud, uint32_t *out_actual_baud) {
+    if (inst > 1u) return -1;
+    uart_inst_t *u = inst ? uart1 : uart0;
+    uint32_t actual = uart_set_baudrate(u, req_baud);
+    if (out_actual_baud) *out_actual_baud = actual;
+    return 0;
+}
+
+int rp_hal_uart_write_byte_poll(uint8_t inst, uint8_t b, uint32_t timeout_ms) {
+    if (inst > 1u) return -1;
+    uart_inst_t *u = inst ? uart1 : uart0;
+    uint64_t deadline = time_us_64() + (uint64_t)timeout_ms * 1000u;
+    while (!uart_is_writable(u)) {
+        if (rp_hal_stop_requested()) return -2;
+        if (time_us_64() >= deadline) return -1;
+#if CH_HAS_LOCAL_OLED
+        chaino_oled_service(time_us_64());
+#endif
+        tight_loop_contents();
+    }
+    uart_putc_raw(u, (char)b);
+    return 0;
+}
+
+int rp_hal_uart_tx_flush(uint8_t inst, uint32_t timeout_ms) {
+    if (inst > 1u) return -1;
+    uart_inst_t *u = inst ? uart1 : uart0;
+    uart_hw_t *hw = uart_get_hw(u);
+    uint64_t deadline = time_us_64() + (uint64_t)timeout_ms * 1000u;
+    while (hw->fr & UART_UARTFR_BUSY_BITS) {
+        if (rp_hal_stop_requested()) return -2;
+        if (timeout_ms >= 500u) rp_host_keepalive();
+        if (time_us_64() >= deadline) return -1;
+#if CH_HAS_LOCAL_OLED
+        chaino_oled_service(time_us_64());
+#endif
+        tight_loop_contents();
+    }
+    return 0;
+}
+
+size_t rp_hal_uart_rx_available(uint8_t inst) {
+    if (inst > 1u) return 0u;
+    uint32_t head = g_uart_rx[inst].head;
+    uint32_t tail = g_uart_rx[inst].tail;
+    return (size_t)((head - tail) & (RP_UART_RING_CAP - 1u));
+}
+
+int rp_hal_uart_rx_peek(uint8_t inst, size_t offset, uint8_t *out_byte) {
+    if (inst > 1u || out_byte == NULL) return 0;
+    size_t avail = rp_hal_uart_rx_available(inst);
+    if (offset >= avail) return 0;
+    __dmb();
+    uint32_t idx = (g_uart_rx[inst].tail + (uint32_t)offset) & (RP_UART_RING_CAP - 1u);
+    *out_byte = g_uart_rx[inst].buf[idx];
+    return 1;
+}
+
+int rp_hal_uart_rx_pop(uint8_t inst, uint8_t *out_byte) {
+    if (inst > 1u || out_byte == NULL) return 0;
+    UartRingState *r = &g_uart_rx[inst];
+    uint32_t tail = r->tail;
+    if (tail == r->head) return 0;
+    __dmb();
+    *out_byte = r->buf[tail];
+    r->tail = (tail + 1u) & (RP_UART_RING_CAP - 1u);
+    return 1;
+}
+
+void rp_hal_uart_rx_clear(uint8_t inst) {
+    if (inst > 1u) return;
+    g_uart_rx[inst].tail = g_uart_rx[inst].head;
+}
+
+void rp_hal_uart_get_errors(uint8_t inst, rp_UartErrors *out_err, int clear) {
+    if (inst > 1u || out_err == NULL) return;
+    uint32_t irq = save_and_disable_interrupts();
+    *out_err = g_uart_rx[inst].err;
+    if (clear) {
+        memset((void *)&g_uart_rx[inst].err, 0, sizeof g_uart_rx[inst].err);
+    }
+    restore_interrupts(irq);
+}
+
+void rp_hal_uart_close(uint8_t inst, int32_t tx, int32_t rx) {
+    if (inst <= 1u) {
+        uart_inst_t *u = inst ? uart1 : uart0;
+        uint irq_num = inst ? UART1_IRQ : UART0_IRQ;
+        irq_handler_t handler = inst ? uart1_irq_handler : uart0_irq_handler;
+        if (g_uart_rx[inst].irq_installed) {
+            irq_set_enabled(irq_num, false);
+            uart_set_irq_enables(u, false, false);
+            irq_remove_handler(irq_num, handler);
+            g_uart_rx[inst].irq_installed = 0;
+        }
+        uart_deinit(u);
+        g_uart_rx[inst].tail = g_uart_rx[inst].head;
+    }
+    if (tx >= 0 && tx < 30) {
+        gpio_deinit((uint32_t)tx);
+        gpio_pull_up((uint32_t)tx); /* keep idle HIGH so peer does not see BREAK */
+    }
+    if (rx >= 0 && rx < 30) {
+        gpio_deinit((uint32_t)rx);
+        gpio_pull_down((uint32_t)rx);
+    }
+}
+
+/* ---------------- User PIO1 HAL (pio1 dedicated, 1..31 insns, program dedup) ---------------- */
+
+typedef struct PioProgSlot {
+    uint8_t  active;
+    uint8_t  len;
+    uint8_t  offset;
+    uint8_t  refcount;
+    uint16_t insns[RP_PIO_MAX_INSNS];
+} PioProgSlot;
+
+static PioProgSlot g_pio1_progs[RP_PIO_MAX_SLOTS];
+
+uint32_t rp_hal_pio_sys_hz(void) {
+    return clock_get_hz(clk_sys);
+}
+
+static int pio_calc_clkdiv(double req_hz, uint16_t *out_int, uint8_t *out_frac, double *out_actual) {
+    uint32_t sys = clock_get_hz(clk_sys);
+    double min_hz = (double)sys / 65536.0;
+    if (req_hz < min_hz || req_hz > (double)sys) return -1;
+    double div_f = (double)sys / req_hz;
+    uint64_t div256 = (uint64_t)(div_f * 256.0 + 0.5);
+    if (div256 < 256u) div256 = 256u;
+    if (div256 > (65536ull * 256ull)) div256 = 65536ull * 256ull;
+    if (div256 == 65536ull * 256ull) {
+        *out_int = 0u; /* RP2040 hardware encodes 65536.0 as int=0, frac=0 */
+        *out_frac = 0u;
+    } else {
+        *out_int = (uint16_t)(div256 >> 8);
+        *out_frac = (uint8_t)(div256 & 0xFFu);
+    }
+    if (out_actual) *out_actual = ((double)sys * 256.0) / (double)div256;
+    return 0;
+}
+
+int rp_hal_pio_open(const rp_PioConfig *cfg, int *out_sm, uint8_t *out_offset,
+                    uint8_t *out_prog_slot, double *out_actual_hz, char *err, size_t err_cap) {
+    if (!cfg || !cfg->insns || cfg->len < 1u || cfg->len > RP_PIO_MAX_INSNS) {
+        if (err && err_cap) snprintf(err, err_cap, "PIO program length must be 1..%u", (unsigned)RP_PIO_MAX_INSNS);
+        return -1;
+    }
+    uint16_t div_int = 1u;
+    uint8_t div_frac = 0u;
+    double actual_hz = 0.0;
+    if (pio_calc_clkdiv(cfg->freq_hz, &div_int, &div_frac, &actual_hz) != 0) {
+        if (err && err_cap) snprintf(err, err_cap, "PIO frequency out of hardware range");
+        return -1;
+    }
+
+    int sm = pio_claim_unused_sm(pio1, false);
+    if (sm < 0) {
+        if (err && err_cap) snprintf(err, err_cap, "no free PIO1 state machine available (max 4)");
+        return -1;
+    }
+
+    /* Deduplicate identical PIO1 programs by instruction content */
+    int pslot = -1;
+    for (int i = 0; i < (int)RP_PIO_MAX_SLOTS; i++) {
+        if (g_pio1_progs[i].active && g_pio1_progs[i].len == cfg->len &&
+            memcmp(g_pio1_progs[i].insns, cfg->insns, (size_t)cfg->len * sizeof(uint16_t)) == 0) {
+            pslot = i;
+            g_pio1_progs[i].refcount++;
+            break;
+        }
+    }
+    if (pslot < 0) {
+        for (int i = 0; i < (int)RP_PIO_MAX_SLOTS; i++) {
+            if (!g_pio1_progs[i].active) { pslot = i; break; }
+        }
+        if (pslot < 0) {
+            pio_sm_unclaim(pio1, (uint)sm);
+            if (err && err_cap) snprintf(err, err_cap, "no free PIO1 program slot");
+            return -1;
+        }
+        struct pio_program prog;
+        prog.instructions = cfg->insns;
+        prog.length = cfg->len;
+        prog.origin = -1;
+        if (!pio_can_add_program(pio1, &prog)) {
+            pio_sm_unclaim(pio1, (uint)sm);
+            if (err && err_cap) snprintf(err, err_cap, "insufficient PIO1 instruction memory (32-word limit)");
+            return -1;
+        }
+        uint offset = pio_add_program(pio1, &prog);
+        g_pio1_progs[pslot].active = 1;
+        g_pio1_progs[pslot].len = cfg->len;
+        g_pio1_progs[pslot].offset = (uint8_t)offset;
+        g_pio1_progs[pslot].refcount = 1;
+        memcpy(g_pio1_progs[pslot].insns, cfg->insns, (size_t)cfg->len * sizeof(uint16_t));
+    }
+
+    uint8_t off = g_pio1_progs[pslot].offset;
+
+    /* Initialize driven pins cleanly (LOW + OUT pindirs, isolated to out_pin_mask) */
+    for (uint32_t p = 0; p < 30u; p++) {
+        if (cfg->out_pin_mask & (1u << p)) {
+            pio_gpio_init(pio1, p);
+        }
+    }
+    if (cfg->out_pin_mask != 0u) {
+        pio_sm_set_pins_with_mask(pio1, (uint)sm, 0u, cfg->out_pin_mask);
+        pio_sm_set_pindirs_with_mask(pio1, (uint)sm, cfg->out_pin_mask, cfg->out_pin_mask);
+    }
+
+    pio_sm_config c = pio_get_default_sm_config();
+    sm_config_set_wrap(&c, (uint)(off + cfg->wrap_target), (uint)(off + cfg->wrap));
+    sm_config_set_clkdiv_int_frac(&c, div_int, div_frac);
+    if (cfg->out_base >= 0) sm_config_set_out_pins(&c, (uint)cfg->out_base, cfg->out_count);
+    if (cfg->set_base >= 0) sm_config_set_set_pins(&c, (uint)cfg->set_base, cfg->set_count);
+    if (cfg->in_base >= 0)  sm_config_set_in_pins(&c, (uint)cfg->in_base);
+    if (cfg->sideset_base >= 0 && cfg->sideset_bits > 0u) {
+        uint total_bits = (uint)cfg->sideset_bits + (cfg->sideset_opt ? 1u : 0u);
+        sm_config_set_sideset(&c, total_bits, cfg->sideset_opt != 0, cfg->sideset_pindirs != 0);
+        sm_config_set_sideset_pins(&c, (uint)cfg->sideset_base);
+    }
+    if (cfg->jmp_pin >= 0) sm_config_set_jmp_pin(&c, (uint)cfg->jmp_pin);
+    sm_config_set_out_shift(&c, cfg->out_shift_right != 0, cfg->autopull != 0, cfg->pull_thresh);
+    sm_config_set_in_shift(&c, cfg->in_shift_right != 0, cfg->autopush != 0, cfg->push_thresh);
+    if (cfg->fifo_join == RP_PIO_FIFO_TX) {
+        sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_TX);
+    } else if (cfg->fifo_join == RP_PIO_FIFO_RX) {
+        sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
+    }
+
+    pio_sm_init(pio1, (uint)sm, (uint)(off + cfg->entry), &c);
+    pio_sm_set_enabled(pio1, (uint)sm, false);
+
+    if (out_sm) *out_sm = sm;
+    if (out_offset) *out_offset = off;
+    if (out_prog_slot) *out_prog_slot = (uint8_t)pslot;
+    if (out_actual_hz) *out_actual_hz = actual_hz;
+    return 0;
+}
+
+void rp_hal_pio_start(int sm) {
+    if (sm >= 0 && sm < 4) pio_sm_set_enabled(pio1, (uint)sm, true);
+}
+
+void rp_hal_pio_stop(int sm) {
+    if (sm >= 0 && sm < 4) pio_sm_set_enabled(pio1, (uint)sm, false);
+}
+
+void rp_hal_pio_restart(int sm, uint8_t offset, uint8_t entry) {
+    if (sm < 0 || sm >= 4) return;
+    pio_sm_clear_fifos(pio1, (uint)sm);
+    pio_sm_restart(pio1, (uint)sm);
+    pio_sm_exec(pio1, (uint)sm, pio_encode_jmp((uint)(offset + entry)));
+}
+
+int rp_hal_pio_set_freq(int sm, double req_hz, double *out_actual_hz) {
+    if (sm < 0 || sm >= 4) return -1;
+    uint16_t div_int = 1u;
+    uint8_t div_frac = 0u;
+    if (pio_calc_clkdiv(req_hz, &div_int, &div_frac, out_actual_hz) != 0) return -1;
+    pio_sm_set_clkdiv_int_frac(pio1, (uint)sm, div_int, div_frac);
+    return 0;
+}
+
+int rp_hal_pio_put(int sm, uint32_t word, uint32_t timeout_ms) {
+    if (sm < 0 || sm >= 4) return -1;
+    uint64_t deadline = time_us_64() + (uint64_t)timeout_ms * 1000u;
+    while (pio_sm_is_tx_fifo_full(pio1, (uint)sm)) {
+        if (rp_hal_stop_requested()) return -2;
+        if (timeout_ms >= 500u) rp_host_keepalive();
+        if (time_us_64() >= deadline) return -1;
+#if CH_HAS_LOCAL_OLED
+        chaino_oled_service(time_us_64());
+#endif
+        tight_loop_contents();
+    }
+    pio_sm_put(pio1, (uint)sm, word);
+    return 0;
+}
+
+int rp_hal_pio_put_all(int sm, const uint32_t *words, size_t count, uint32_t timeout_ms) {
+    if (sm < 0 || sm >= 4 || (!words && count > 0)) return -1;
+    uint64_t deadline = time_us_64() + (uint64_t)timeout_ms * 1000u;
+    for (size_t i = 0; i < count; i++) {
+        while (pio_sm_is_tx_fifo_full(pio1, (uint)sm)) {
+            if (rp_hal_stop_requested()) return -2;
+            if (timeout_ms >= 500u) rp_host_keepalive();
+            if (time_us_64() >= deadline) return -1;
+            tight_loop_contents();
+        }
+        pio_sm_put(pio1, (uint)sm, words[i]);
+    }
+    return 0;
+}
+
+int rp_hal_pio_get(int sm, uint32_t *out_word, uint32_t timeout_ms) {
+    if (sm < 0 || sm >= 4 || !out_word) return -1;
+    uint64_t deadline = time_us_64() + (uint64_t)timeout_ms * 1000u;
+    while (pio_sm_is_rx_fifo_empty(pio1, (uint)sm)) {
+        if (rp_hal_stop_requested()) return -2;
+        if (timeout_ms >= 500u) rp_host_keepalive();
+        if (time_us_64() >= deadline) return -1;
+#if CH_HAS_LOCAL_OLED
+        chaino_oled_service(time_us_64());
+#endif
+        tight_loop_contents();
+    }
+    *out_word = pio_sm_get(pio1, (uint)sm);
+    return 0;
+}
+
+int rp_hal_pio_wait_tx_empty(int sm, uint32_t timeout_ms) {
+    if (sm < 0 || sm >= 4) return -1;
+    uint64_t deadline = time_us_64() + (uint64_t)timeout_ms * 1000u;
+    while (!pio_sm_is_tx_fifo_empty(pio1, (uint)sm)) {
+        if (rp_hal_stop_requested()) return -2;
+        if (timeout_ms >= 500u) rp_host_keepalive();
+        if (time_us_64() >= deadline) return -1;
+#if CH_HAS_LOCAL_OLED
+        chaino_oled_service(time_us_64());
+#endif
+        tight_loop_contents();
+    }
+    return 0;
+}
+
+uint8_t rp_hal_pio_tx_level(int sm) {
+    if (sm < 0 || sm >= 4) return 0u;
+    return (uint8_t)pio_sm_get_tx_fifo_level(pio1, (uint)sm);
+}
+
+uint8_t rp_hal_pio_rx_level(int sm) {
+    if (sm < 0 || sm >= 4) return 0u;
+    return (uint8_t)pio_sm_get_rx_fifo_level(pio1, (uint)sm);
+}
+
+void rp_hal_pio_clear_fifos(int sm) {
+    if (sm >= 0 && sm < 4) pio_sm_clear_fifos(pio1, (uint)sm);
+}
+
+void rp_hal_pio_exec(int sm, uint16_t insn) {
+    if (sm >= 0 && sm < 4) pio_sm_exec(pio1, (uint)sm, insn);
+}
+
+void rp_hal_pio_close(int sm, uint8_t prog_slot, uint32_t out_pin_mask) {
+    if (sm >= 0 && sm < 4) {
+        pio_sm_set_enabled(pio1, (uint)sm, false);
+        pio_sm_clear_fifos(pio1, (uint)sm);
+        pio_sm_unclaim(pio1, (uint)sm);
+    }
+    if (prog_slot < RP_PIO_MAX_SLOTS && g_pio1_progs[prog_slot].active) {
+        if (g_pio1_progs[prog_slot].refcount > 0u) g_pio1_progs[prog_slot].refcount--;
+        if (g_pio1_progs[prog_slot].refcount == 0u) {
+            struct pio_program prog;
+            prog.instructions = g_pio1_progs[prog_slot].insns;
+            prog.length = g_pio1_progs[prog_slot].len;
+            prog.origin = -1;
+            pio_remove_program(pio1, &prog, g_pio1_progs[prog_slot].offset);
+            memset(&g_pio1_progs[prog_slot], 0, sizeof g_pio1_progs[prog_slot]);
+        }
+    }
+    for (uint32_t p = 0; p < 30u; p++) {
+        if (out_pin_mask & (1u << p)) {
+            gpio_deinit(p);
+            gpio_pull_down(p);
+        }
+    }
+}

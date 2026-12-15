@@ -27,28 +27,29 @@ let remote = hana.Hana(0x41)    -- I²C 주소 0x41의 원격 슬레이브 Hana 
 
 | 팩토리 메서드 | 반환 객체 | 설명 |
 |---|---|---|
-| `board.Pin(pin [, mode [, initialOut]])` | `rpp.Pin` | GPIO 디지털 입출력 핀 생성 (`mode` 기본값: `hana.IN`). |
+| `board.Pin(pin)` | `rpp.Pin` | GPIO 디지털 입출력 핀 생성 (기본 `'input'`, `.setOutput()` / `.setInput()` 체이닝). |
 | `board.Adc(pin)` | `rpp.Adc` | 아날로그 입력(ADC) 객체 생성 (`GP26..29`). |
 | `board.Pwm(pin [, freq])` | `rpp.Pwm` | PWM 출력 객체 생성 (`freq` 기본값: `1000` Hz). |
 | `board.Neopixel(pin, count [, order])` | `rpp.Neopixel` | WS2812/NeoPixel 스트립 생성 (`order` 기본값: `hana.GRB`). |
 | `board.Tone(pin)` | `rpp.Tone` | 피에조 부저/음정 재생기 생성 (해당 PWM 슬라이스 독점). |
 
-> 상수 `OUT`, `IN`, `IN_PULL_UP`, `IN_PULL_DOWN`, `GRB`, `RGB`, `GRBW`, `RGBW`와 로컬 전용 기본 클래스 `Pin`, `Adc`, `Pwm`, `Neopixel`, `Tone`은 `import` 없이 전역으로도 바로 사용할 수 있으며, `hana.*`·`rpp.*` 별칭도 계속 호환됩니다.
+> 핀 상수 `PULL_UP`, `PULL_DOWN`, `RISING`, `FALLING`과 로컬 전용 기본 클래스 `Pin`, `Adc`, `Pwm`, `Tone`, `I2c`, `Spi`, `Uart`, `Pio`는 `import` 없이 전역으로도 바로 사용할 수 있으며(`Neopixel` 및 색순서 상수 `GRB`/`RGB`/`GRBW`/`RGBW`는 `import lib.neopixel as np` 또는 `hana.*`·`rpp.*` 사용), `hana.*`·`rpp.*` 별칭도 계속 호환됩니다.
 
 ---
 
 ## 3. `Pin` (디지털 입출력)
 
-`let led = board.Pin(15, hana.OUT)` · `let btn = board.Pin(14, hana.IN_PULL_UP)`
+`let led = board.Pin(15).setOutput()` · `let btn = board.Pin(14).setInput(PULL_UP)`
 
 | 메서드 | 매개변수 | 반환 | 설명 |
 |---|---|---|---|
+| `setOutput([initialOut])` | `initialOut`: 불리언 (선택) | `self` | 핀을 출력 모드로 설정하고 `self` 반환 (`initialOut` 생략 시 LOW). |
+| `setInput([pull])` | `pull`: `PULL_UP`, `PULL_DOWN`, 생략/`nil` | `self` | 핀을 입력 모드로 설정하고 `self` 반환 (생략 시 일반 입력). |
+| `getMode()` | 없음 | 문자열 | 현재 핀 모드 문자열 반환 (`'output'`, `'input'`, `'input_pull_up'`, `'input_pull_down'`). |
 | `read()` | 없음 | 불리언 | 핀의 현재 디지털 상태 (`true`=HIGH, `false`=LOW). |
 | `write(value)` | `value`: 불리언 | 없음 | 출력 핀 상태 설정 (`true`=HIGH, `false`=LOW). |
 | `toggle()` | 없음 | 없음 | 출력 핀 상태를 반전합니다. |
-| `setMode(mode [, initOut])` | `mode`: `hana.OUT`/`IN`/`IN_PULL_UP`/`IN_PULL_DOWN` | 없음 | 실행 중 핀 모드를 변경합니다 (`initOut`은 `hana.OUT`일 때만 지정). |
-| `getMode()` | 없음 | 숫자 | 현재 핀 모드 상수 반환. |
-| `onChange([fn])` | `fn(level)`: 함수 (생략 시 해제) | 없음 | 핀 상태가 바뀔 때 호출할 콜백을 등록합니다. **로컬 보드(`addr == 0`) 전용**. |
+| `onChange([fn [, edge]])` | `fn(level)`: 함수 (생략 시 해제)<br>`edge`: `RISING`, `FALLING` (생략 시 양쪽 에지 모두 발생) | `self` | 핀 상태가 바뀔 때 호출할 콜백을 등록하고 `self` 반환. **로컬 보드(`addr == 0`) 전용**. |
 | `close()` | 없음 | 없음 | 핀 자원 해제. |
 
 ---
@@ -122,7 +123,7 @@ import chaino (note)
 import hana
 
 let board = hana.Hana()
-let led   = board.Pin(15, hana.OUT)
+let led   = board.Pin(15).setOutput()
 let neo   = board.Neopixel(16, 1)
 let bz    = board.Tone(28)
 

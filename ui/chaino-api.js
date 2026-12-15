@@ -20,8 +20,8 @@
 
     const rppBoardMethods = Object.assign({}, chainoBaseMethods, {
       Pin: fn(
-        [p('pin', 'num'), p('mode', 'num', true), p('initialOut', 'bool', true)],
-        'GPIO 핀 객체 생성 (mode 기본값: rpp.IN)',
+        [p('pin', 'num')],
+        'GPIO 핀 객체 생성 (기본 입력 상태; .setOutput() / .setInput(PULL_UP) 체이닝 가능)',
         'rpp.Pin',
       ),
       Adc: fn([p('pin', 'num')], 'ADC 입력 객체 생성 (Hana: GP26..29, Pico: GP26..28)', 'rpp.Adc'),
@@ -34,26 +34,32 @@
       Tone: fn([p('pin', 'num')], '부저/음정 재생 Tone 객체 생성 (해당 PWM 슬라이스 독점)', 'rpp.Tone'),
     });
 
-    const gpioConstants = {
-      OUT: { type: 'num', doc: 'GPIO 출력 모드 (0)' },
-      IN: { type: 'num', doc: 'GPIO 입력 모드 (1)' },
-      IN_PULL_UP: { type: 'num', doc: 'GPIO 풀업 입력 모드 (2)' },
-      IN_PULL_DOWN: { type: 'num', doc: 'GPIO 풀다운 입력 모드 (3)' },
+    const pinConstants = {
+      PULL_UP: { type: 'num', doc: 'Pin.setInput 내부 풀업 저항 활성화 (2)' },
+      PULL_DOWN: { type: 'num', doc: 'Pin.setInput 내부 풀다운 저항 활성화 (3)' },
+      RISING: { type: 'num', doc: 'Pin.onChange 상승 에지 트리거 (LOW→HIGH, 8)' },
+      FALLING: { type: 'num', doc: 'Pin.onChange 하강 에지 트리거 (HIGH→LOW, 4)' },
+    };
+
+    const neoConstants = {
       GRB: { type: 'num', doc: 'NeoPixel 색순서 GRB (10, 기본값)' },
       RGB: { type: 'num', doc: 'NeoPixel 색순서 RGB (11)' },
       GRBW: { type: 'num', doc: 'NeoPixel 색순서 GRBW (12)' },
       RGBW: { type: 'num', doc: 'NeoPixel 색순서 RGBW (13)' },
     };
 
+    const gpioConstants = Object.assign({}, pinConstants, neoConstants);
+
     const chainoMod = {
       importable: true,
       prefix: 'ch',
       functions: {
-        sleep: fn([p('ms', 'num')], 'ms 밀리초 대기 (대기 중 Pin.onChange 콜백과 STOP 요청 처리)'),
+        sleep: fn([p('ms', 'num')], 'ms 밀리초 대기 (µs 정밀도, 0.5 등 소수 ms 지원; 대기 중 Pin.onChange·OLED·STOP 처리)'),
         poll: fn([], '대기 없이 쌓인 로컬 Pin.onChange 콜백 즉시 처리'),
-        millis: fn([], '부팅 이후 경과 시간(ms)', 'num'),
-        micros: fn([], '부팅 이후 경과 시간(µs)', 'num'),
+        millis: fn([], '부팅 이후 경과 시간(실수 ms, µs 정밀도)', 'num'),
         memUsed: fn([], '현재 Sofia VM 사용 메모리(bytes)', 'num'),
+        onDeviceExit: fn([p('fnOrId', 'any')], '드라이버용 정리 함수 등록 및 해제. 사용자 종료 훅과 별도로 최대 32개, 총 150ms', 'num'),
+        onExit: fn([p('fnOrId', 'any')], '프로그램 종료 직전 역순(LIFO)으로 실행할 정리 함수 등록 (반환 ID를 다시 전달하면 해제)', 'num'),
         note: fn([p('name', 'str')], "음이름을 주파수(Hz)로 변환 (예: 'C4', 'A4', '도', '솔#5')", 'num'),
         scan: fn([], 'I²C1 체인(0x08..0x77) 스캔 후 응답한 슬레이브 주소 리스트 반환', 'list'),
       },
@@ -88,15 +94,20 @@
         },
         Pin: {
           parent: 'Pin',
-          doc: 'GPIO 디지털 입출력 핀 (board.Pin(pin, mode)로 생성, 로컬 전용은 전역 Pin(pin, mode) 사용 가능)',
-          init: fn([p('board', 'obj'), p('pin', 'num'), p('mode', 'num', true), p('initialOut', 'bool', true)], 'Pin 객체 생성'),
+          doc: 'GPIO 디지털 입출력 핀 (board.Pin(pin) 또는 로컬 전용 Pin(pin) + .setOutput() / .setInput())',
+          init: fn([p('board', 'obj'), p('pin', 'num')], 'Pin 객체 생성 (기본 입력 상태)'),
           methods: {
             read: fn([], '현재 핀 디지털 상태 읽기 (true=HIGH, false=LOW)', 'bool'),
             write: fn([p('value', 'bool')], '핀 디지털 출력 설정 (true=HIGH, false=LOW)'),
             toggle: fn([], '출력 핀 상태 반전'),
-            setMode: fn([p('mode', 'num'), p('initOut', 'bool', true)], '핀 입출력 모드 변경'),
-            getMode: fn([], '현재 핀 모드 상수 반환', 'num'),
-            onChange: fn([p('fn', 'func', true)], '로컬 핀 상태 변화 시 호출할 콜백 등록 (생략 시 해제)'),
+            setOutput: fn([p('initialOut', 'bool', true)], '핀을 출력 모드로 설정하고 self 반환 (initialOut 생략 시 LOW)', 'Pin'),
+            setInput: fn([p('pull', 'num', true)], '핀을 입력 모드로 설정하고 self 반환 (PULL_UP, PULL_DOWN, 생략 시 풀 없음)', 'Pin'),
+            getMode: fn([], "현재 핀 모드 문자열 반환 ('output', 'input', 'input_pull_up', 'input_pull_down')", 'str'),
+            onChange: fn(
+              [p('fn', 'func', true), p('edge', 'num', true)],
+              '로컬 핀 인터럽트 콜백 등록 후 self 반환 (fn 생략 시 해제; edge: RISING, FALLING, 생략 시 양쪽 모두)',
+              'Pin',
+            ),
             close: fn([], '핀 자원 해제'),
           },
         },
@@ -122,8 +133,8 @@
           },
         },
         Neopixel: {
-          parent: 'Neopixel',
-          doc: 'WS2812/NeoPixel LED 스트립 제어 (명시적 show() 방식)',
+          parent: null,
+          doc: 'WS2812/NeoPixel LED 스트립 제어 (board.Neopixel 또는 import lib.neopixel as np 사용)',
           init: fn([p('board', 'obj'), p('pin', 'num'), p('count', 'num'), p('order', 'num', true)], 'Neopixel 객체 생성'),
           methods: {
             set: fn([p('idx', 'num'), p('r', 'num'), p('g', 'num'), p('b', 'num'), p('w', 'num', true)], 'idx번 LED 색상 설정 (0..255)'),
@@ -374,18 +385,20 @@
     api.modules.rpp = mods.rpp;
     api.modules.hana = mods.hana;
     api.modules.oled = mods.oled;
-    for (const name of ['sleep', 'poll', 'millis', 'micros', 'memUsed']) {
+    for (const name of ['sleep', 'poll', 'millis', 'memUsed', 'onExit']) {
       if (mods.chaino.functions[name]) {
         api.basic[name] = mods.chaino.functions[name];
       }
     }
-    for (const [name, c] of Object.entries(mods.rpp.constants)) {
-      api.globals[name] = Object.assign({ kind: 'constant' }, c);
+    for (const name of ['PULL_UP', 'PULL_DOWN', 'RISING', 'FALLING']) {
+      if (mods.rpp.constants[name]) {
+        api.globals[name] = Object.assign({ kind: 'constant' }, mods.rpp.constants[name]);
+      }
     }
     api.classes.Pin = {
       parent: null,
-      doc: '로컬 보드 GPIO 디지털 입출력 핀 (import 없이 사용, addr=0)',
-      init: fn([p('pin', 'num'), p('mode', 'num', true), p('initialOut', 'bool', true)], '로컬 GPIO 핀 객체 생성 (mode 기본값: IN)'),
+      doc: '로컬 보드 GPIO 디지털 입출력 핀 (import 없이 사용; .setOutput() / .setInput() 체이닝)',
+      init: fn([p('pin', 'num')], '로컬 GPIO 핀 객체 생성 (기본 입력 상태)'),
       methods: mods.rpp.classes.Pin.methods,
     };
     api.classes.Adc = {
@@ -400,17 +413,80 @@
       init: fn([p('pin', 'num'), p('freq', 'num', true)], '로컬 PWM 객체 생성 (기본 주파수 1000 Hz)'),
       methods: mods.rpp.classes.Pwm.methods,
     };
-    api.classes.Neopixel = {
-      parent: null,
-      doc: '로컬 보드 WS2812/NeoPixel LED 스트립 제어 (명시적 show() 방식, import 없이 사용)',
-      init: fn([p('pin', 'num'), p('count', 'num'), p('order', 'num', true)], '로컬 Neopixel 객체 생성 (기본 색순서: GRB)'),
-      methods: mods.rpp.classes.Neopixel.methods,
-    };
     api.classes.Tone = {
       parent: null,
       doc: '로컬 보드 피에조 부저 / 음정 재생기 (20..20,000 Hz, import 없이 사용)',
       init: fn([p('pin', 'num')], '로컬 Tone 객체 생성'),
       methods: mods.rpp.classes.Tone.methods,
+    };
+    api.classes.I2c = {
+      parent: null,
+      doc: '로컬 보드 사용자 I²C0 마스터 버스 (i2c1 GP2/3은 Chaino 체인 전용 예약)',
+      init: fn([p('sda', 'num'), p('scl', 'num'), p('freq', 'num', true)], 'I²C0 마스터 생성 (기본 100,000 Hz, 10k..1M Hz)'),
+      methods: {
+        scan: fn([], 'I²C0 버스(0x08..0x77) 스캔 후 응답 주소 리스트 반환', 'list'),
+        write: fn([p('addr', 'num'), p('bytes', 'list')], '대상 주소로 바이트 리스트(1..512B) 전송', 'num'),
+        read: fn([p('addr', 'num'), p('count', 'num')], '대상 주소에서 count 바이트(1..512B) 읽기', 'list'),
+        writeRead: fn([p('addr', 'num'), p('txBytes', 'list'), p('rxCount', 'num')], 'repeated START로 쓰기 후 바로 읽기', 'list'),
+        setFreq: fn([p('hz', 'num')], 'I²C0 통신 주파수 설정 (10,000..1,000,000 Hz)'),
+        getFreq: fn([], '실제 적용된 I²C0 주파수(Hz) 반환', 'num'),
+        close: fn([], 'I²C0 컨트롤러 및 핀 해제'),
+      },
+    };
+    api.classes.Spi = {
+      parent: null,
+      doc: '로컬 보드 사용자 SPI0/SPI1 마스터 버스 (CS는 Pin으로 직접 제어, OLED 보드는 SPI1만 허용)',
+      init: fn(
+        [p('sck', 'num'), p('mosi', 'num', true), p('miso', 'num', true), p('freq', 'num', true), p('mode', 'num', true)],
+        'SPI 마스터 생성 (기본 1,000,000 Hz, mode 0..3; mosi/miso 중 하나 nil 가능)',
+      ),
+      methods: {
+        write: fn([p('bytes', 'list')], '바이트 리스트(1..1024B) 전송'),
+        read: fn([p('count', 'num'), p('fillByte', 'num', true)], 'count 바이트(1..1024B) 읽기 (기본 채움 바이트 0)', 'list'),
+        transfer: fn([p('bytes', 'list')], '풀듀플렉스 송수신 (동일 길이 바이트 리스트 반환)', 'list'),
+        setFreq: fn([p('hz', 'num')], 'SPI 통신 주파수 설정 (2,000..25,000,000 Hz)'),
+        getFreq: fn([], '실제 적용된 SPI 주파수(Hz) 반환', 'num'),
+        close: fn([], 'SPI 컨트롤러 및 핀 해제'),
+      },
+    };
+    api.classes.Uart = {
+      parent: null,
+      doc: '로컬 보드 사용자 UART0/UART1 (512B ISR RX 링 버퍼, 8N1)',
+      init: fn([p('tx', 'num'), p('rx', 'num'), p('baud', 'num', true)], 'UART 생성 (기본 115200 bps, tx/rx 중 하나 nil 가능)'),
+      methods: {
+        write: fn([p('data', 'any')], '문자열(UTF-8) 또는 바이트 리스트(0..255) 전송', 'num'),
+        available: fn([], '수신 링 버퍼에 대기 중인 바이트 수 반환', 'num'),
+        read: fn([p('maxBytes', 'num', true), p('timeoutMs', 'num', true)], '원시 바이트 리스트 읽기 (타임아웃 시 {})', 'list'),
+        readStr: fn([p('maxBytes', 'num', true), p('timeoutMs', 'num', true)], '완전한 UTF-8 문자열 읽기 (미완성 문자는 버퍼 보존)', 'str'),
+        readLine: fn([p('timeoutMs', 'num', true)], '개행(\\n/\\r\\n)까지 한 줄 읽기 (타임아웃 시 nil, 미완성 바이트 보존)', 'str'),
+        flush: fn([p('timeoutMs', 'num', true)], 'TX 송신 완료 대기'),
+        clear: fn([], 'RX 수신 링 버퍼 비우기'),
+        setBaud: fn([p('baud', 'num')], '전송 속도 설정 (300..3,000,000 bps)'),
+        getBaud: fn([], '실제 적용된 전송 속도(bps) 반환', 'num'),
+        getErrors: fn([p('clear', 'bool', true)], '오류 카운터 딕셔너리 반환 ({overflow, overrun, frame, parity, brk})', 'dict'),
+        close: fn([], 'UART IRQ 해제 및 컨트롤러·핀 해제'),
+      },
+    };
+    api.classes.Pio = {
+      parent: null,
+      doc: '로컬 보드 RP2040 PIO1 상태머신 래퍼 (프로그램 1..31워드, 동일 프로그램 자동 공유)',
+      init: fn([p('program', 'list'), p('config', 'dict')], 'PIO1 상태머신 생성 (config: freq, wrapTarget, wrap, entry, outBase, sidesetBase, fifoJoin 등)'),
+      methods: {
+        start: fn([], 'PIO 상태머신 실행 시작'),
+        stop: fn([], 'PIO 상태머신 일시 정지'),
+        restart: fn([], 'FIFO 비움 + SM 리셋 + entry 주소로 PC 재설정'),
+        setFreq: fn([p('hz', 'num')], 'PIO 상태머신 클럭 주파수(Hz) 설정'),
+        getFreq: fn([], '실제 적용된 PIO 클럭 주파수(Hz) 반환', 'num'),
+        put: fn([p('word', 'num'), p('timeoutMs', 'num', true)], 'TX FIFO에 32비트 워드 1개 푸시 (기본 타임아웃 250 ms)'),
+        putAll: fn([p('words', 'list'), p('timeoutMs', 'num', true)], 'TX FIFO에 32비트 워드 리스트(최대 512개) 고속 일괄 푸시'),
+        get: fn([p('timeoutMs', 'num', true)], 'RX FIFO에서 32비트 워드 팝 (타임아웃 시 nil)', 'num'),
+        waitTxEmpty: fn([p('timeoutMs', 'num', true)], 'TX FIFO가 빌 때까지 대기'),
+        txLevel: fn([], '현재 TX FIFO 워드 수 (0..8)', 'num'),
+        rxLevel: fn([], '현재 RX FIFO 워드 수 (0..8)', 'num'),
+        clearFifos: fn([], 'TX/RX FIFO 초기화'),
+        exec: fn([p('insn', 'num')], '16비트 PIO 명령어 1개 즉시 실행 (JMP 주소 자동 재배치)'),
+        close: fn([], 'PIO 상태머신 정지·해제 및 프로그램·출력 핀 회수'),
+      },
     };
     return api;
   }

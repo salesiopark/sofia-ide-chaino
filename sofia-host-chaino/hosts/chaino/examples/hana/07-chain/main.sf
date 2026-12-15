@@ -9,7 +9,7 @@ print("Master:", master.who(), "scan:", scan())
 let slave = hana.Hana(0x41)
 print("Slave:", slave.who(), "addr:", slave.getAddr())
 
-let rled = slave.Pin(15, hana.OUT)
+let rled = slave.Pin(15).setOutput()
 rled.write(true)
 sleep(200)
 rled.toggle()

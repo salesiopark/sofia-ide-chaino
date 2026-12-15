@@ -17,8 +17,9 @@ static void rp_stub_fn(sf_Call *c) { (void)c; }
 static void rp_fn_sleep(sf_Call *c);
 static void rp_fn_poll(sf_Call *c);
 static void rp_fn_millis(sf_Call *c);
-static void rp_fn_micros(sf_Call *c);
 static void rp_fn_memused(sf_Call *c);
+static void rp_fn_onexit(sf_Call *c);
+static void rp_fn_deviceexit(sf_Call *c);
 static void rp_fn_note(sf_Call *c);
 static void rp_fn_scan(sf_Call *c);
 
@@ -50,7 +51,8 @@ static void rp_pin_init_local(sf_Call *c);
 static void rp_pin_read(sf_Call *c);
 static void rp_pin_write(sf_Call *c);
 static void rp_pin_toggle(sf_Call *c);
-static void rp_pin_setmode(sf_Call *c);
+static void rp_pin_setoutput(sf_Call *c);
+static void rp_pin_setinput(sf_Call *c);
 static void rp_pin_getmode(sf_Call *c);
 static void rp_pin_onchange(sf_Call *c);
 static void rp_pin_close(sf_Call *c);
@@ -72,7 +74,6 @@ static void rp_pwm_close(sf_Call *c);
 static void rp_pwm_free(sf_State *S, void *data);
 
 static void rp_neo_init(sf_Call *c);
-static void rp_neo_init_local(sf_Call *c);
 static void rp_neo_set(sf_Call *c);
 static void rp_neo_get(sf_Call *c);
 static void rp_neo_fill(sf_Call *c);
@@ -89,6 +90,57 @@ static void ch_tone_play(sf_Call *c);
 static void ch_tone_stop(sf_Call *c);
 static void ch_tone_close(sf_Call *c);
 static void ch_tone_free(sf_State *S, void *data);
+
+/* Global user bus primitives (I2c, Spi, Uart, Pio) */
+static void rp_i2c_init(sf_Call *c);
+static void rp_i2c_scan(sf_Call *c);
+static void rp_i2c_write(sf_Call *c);
+static void rp_i2c_read(sf_Call *c);
+static void rp_i2c_writeread(sf_Call *c);
+static void rp_i2c_setfreq(sf_Call *c);
+static void rp_i2c_getfreq(sf_Call *c);
+static void rp_i2c_close(sf_Call *c);
+static void rp_i2c_free(sf_State *S, void *data);
+
+static void rp_spi_init(sf_Call *c);
+static void rp_spi_write(sf_Call *c);
+static void rp_spi_read(sf_Call *c);
+static void rp_spi_transfer(sf_Call *c);
+static void rp_spi_setfreq(sf_Call *c);
+static void rp_spi_getfreq(sf_Call *c);
+static void rp_spi_close(sf_Call *c);
+static void rp_spi_free(sf_State *S, void *data);
+
+static void rp_uart_init(sf_Call *c);
+static void rp_uart_write(sf_Call *c);
+static void rp_uart_available(sf_Call *c);
+static void rp_uart_read(sf_Call *c);
+static void rp_uart_readstr(sf_Call *c);
+static void rp_uart_readline(sf_Call *c);
+static void rp_uart_flush(sf_Call *c);
+static void rp_uart_clear(sf_Call *c);
+static void rp_uart_setbaud(sf_Call *c);
+static void rp_uart_getbaud(sf_Call *c);
+static void rp_uart_geterrors(sf_Call *c);
+static void rp_uart_close(sf_Call *c);
+static void rp_uart_free(sf_State *S, void *data);
+
+static void rp_pio_init(sf_Call *c);
+static void rp_pio_start(sf_Call *c);
+static void rp_pio_stop(sf_Call *c);
+static void rp_pio_restart(sf_Call *c);
+static void rp_pio_setfreq(sf_Call *c);
+static void rp_pio_getfreq(sf_Call *c);
+static void rp_pio_put(sf_Call *c);
+static void rp_pio_putall(sf_Call *c);
+static void rp_pio_get(sf_Call *c);
+static void rp_pio_waittxempty(sf_Call *c);
+static void rp_pio_txlevel(sf_Call *c);
+static void rp_pio_rxlevel(sf_Call *c);
+static void rp_pio_clearfifos(sf_Call *c);
+static void rp_pio_exec(sf_Call *c);
+static void rp_pio_close(sf_Call *c);
+static void rp_pio_free(sf_State *S, void *data);
 
 /* OLED module classes */
 static void ch_oled_init(sf_Call *c);
@@ -210,8 +262,10 @@ static void ch_grp_getnumchildren(sf_Call *c);
 static inline int chaino_register_tables(sf_State *S,
                                          size_t board_sz, size_t pin_sz, size_t adc_sz,
                                          size_t pwm_sz, size_t neo_sz, size_t tone_sz,
-                                         size_t oled_obj_sz) {
+                                         size_t oled_obj_sz,
+                                         size_t i2c_sz, size_t spi_sz, size_t uart_sz, size_t pio_sz) {
     (void)board_sz; (void)pin_sz; (void)adc_sz; (void)pwm_sz; (void)neo_sz; (void)tone_sz; (void)oled_obj_sz;
+    (void)i2c_sz; (void)spi_sz; (void)uart_sz; (void)pio_sz;
 
     /* Core utilities and local I/O constants registered both as pre-declared globals (sf_regs)
        and inside their respective modules ('chaino', 'rpp', 'hana') for backward compatibility. */
@@ -219,14 +273,16 @@ static inline int chaino_register_tables(sf_State *S,
         SF_FUNC("sleep",   RP_FN(rp_fn_sleep),   "n"), \
         SF_FUNC("poll",    RP_FN(rp_fn_poll),    ""), \
         SF_FUNC("millis",  RP_FN(rp_fn_millis),  ""), \
-        SF_FUNC("micros",  RP_FN(rp_fn_micros),  ""), \
-        SF_FUNC("memUsed", RP_FN(rp_fn_memused), "")
+        SF_FUNC("memUsed", RP_FN(rp_fn_memused), ""), \
+        SF_FUNC("onExit",  RP_FN(rp_fn_onexit),  "a")
 
-#define RP_IO_CONST_REGS \
-        SF_NUM("OUT",          RP_PIN_OUT), \
-        SF_NUM("IN",           RP_PIN_IN), \
-        SF_NUM("IN_PULL_UP",   RP_PIN_IN_PULL_UP), \
-        SF_NUM("IN_PULL_DOWN", RP_PIN_IN_PULL_DOWN), \
+#define RP_PIN_CONST_REGS \
+        SF_NUM("PULL_UP",      RP_PIN_IN_PULL_UP), \
+        SF_NUM("PULL_DOWN",    RP_PIN_IN_PULL_DOWN), \
+        SF_NUM("RISING",       RP_EDGE_RISE), \
+        SF_NUM("FALLING",      RP_EDGE_FALL)
+
+#define RP_NEO_CONST_REGS \
         SF_NUM("GRB",          RP_NEO_GRB), \
         SF_NUM("RGB",          RP_NEO_RGB), \
         SF_NUM("GRBW",         RP_NEO_GRBW), \
@@ -234,12 +290,13 @@ static inline int chaino_register_tables(sf_State *S,
 
     static const sf_Reg global_regs[] = {
         RP_CORE_UTIL_REGS,
-        RP_IO_CONST_REGS,
+        RP_PIN_CONST_REGS,
         SF_END
     };
 
     static const sf_Reg chaino_members[] = {
         RP_CORE_UTIL_REGS,
+        SF_FUNC("onDeviceExit", RP_FN(rp_fn_deviceexit), "a"),
         SF_FUNC("note",    RP_FN(rp_fn_note),    "s"),
         SF_FUNC("scan",    RP_FN(rp_fn_scan),    ""),
         SF_END
@@ -247,15 +304,18 @@ static inline int chaino_register_tables(sf_State *S,
 #undef RP_CORE_UTIL_REGS
 
     static const sf_Reg rpp_members[] = {
-        RP_IO_CONST_REGS,
+        RP_PIN_CONST_REGS,
+        RP_NEO_CONST_REGS,
         SF_END
     };
 
     static const sf_Reg hana_members[] = {
-        RP_IO_CONST_REGS,
+        RP_PIN_CONST_REGS,
+        RP_NEO_CONST_REGS,
         SF_END
     };
-#undef RP_IO_CONST_REGS
+#undef RP_PIN_CONST_REGS
+#undef RP_NEO_CONST_REGS
 
     static const sf_Reg board_methods[] = {
         SF_FUNC("init",       RP_FN(ch_board_init),       "|i"),
@@ -272,7 +332,7 @@ static inline int chaino_register_tables(sf_State *S,
 
     static const sf_Reg rp2040_methods[] = {
         SF_FUNC("init",     RP_FN(ch_rp2040_init),   "|i"),
-        SF_FUNC("Pin",      RP_FN(ch_rpp_pin),       "i|ib"),
+        SF_FUNC("Pin",      RP_FN(ch_rpp_pin),       "i"),
         SF_FUNC("Adc",      RP_FN(ch_rpp_adc),       "i"),
         SF_FUNC("Pwm",      RP_FN(ch_rpp_pwm),       "i|n"),
         SF_FUNC("Neopixel", RP_FN(ch_rpp_neopixel),  "ii|i"),
@@ -282,7 +342,7 @@ static inline int chaino_register_tables(sf_State *S,
 
     static const sf_Reg rp2350_methods[] = {
         SF_FUNC("init",     RP_FN(ch_rp2350_init),   "|i"),
-        SF_FUNC("Pin",      RP_FN(ch_rpp_pin),       "i|ib"),
+        SF_FUNC("Pin",      RP_FN(ch_rpp_pin),       "i"),
         SF_FUNC("Adc",      RP_FN(ch_rpp_adc),       "i"),
         SF_FUNC("Pwm",      RP_FN(ch_rpp_pwm),       "i|n"),
         SF_FUNC("Neopixel", RP_FN(ch_rpp_neopixel),  "ii|i"),
@@ -297,14 +357,15 @@ static inline int chaino_register_tables(sf_State *S,
 
     /* Global local-only device base classes (addr = 0, no import required) */
     static const sf_Reg global_pin_methods[] = {
-        SF_FUNC("init",     RP_FN(rp_pin_init_local), "i|ib"),
-        SF_FUNC("read",     RP_FN(rp_pin_read),       ""),
-        SF_FUNC("write",    RP_FN(rp_pin_write),      "b"),
-        SF_FUNC("toggle",   RP_FN(rp_pin_toggle),     ""),
-        SF_FUNC("setMode",  RP_FN(rp_pin_setmode),    "i|b"),
-        SF_FUNC("getMode",  RP_FN(rp_pin_getmode),    ""),
-        SF_FUNC("onChange", RP_FN(rp_pin_onchange),   "|f"),
-        SF_FUNC("close",    RP_FN(rp_pin_close),      ""),
+        SF_FUNC("init",      RP_FN(rp_pin_init_local), "i"),
+        SF_FUNC("read",      RP_FN(rp_pin_read),       ""),
+        SF_FUNC("write",     RP_FN(rp_pin_write),      "b"),
+        SF_FUNC("toggle",    RP_FN(rp_pin_toggle),     ""),
+        SF_FUNC("setOutput", RP_FN(rp_pin_setoutput),  "|b"),
+        SF_FUNC("setInput",  RP_FN(rp_pin_setinput),   "|i"),
+        SF_FUNC("getMode",   RP_FN(rp_pin_getmode),    ""),
+        SF_FUNC("onChange",  RP_FN(rp_pin_onchange),   "|fi"),
+        SF_FUNC("close",     RP_FN(rp_pin_close),      ""),
         SF_END
     };
 
@@ -325,19 +386,6 @@ static inline int chaino_register_tables(sf_State *S,
         SF_END
     };
 
-    static const sf_Reg global_neo_methods[] = {
-        SF_FUNC("init",          RP_FN(rp_neo_init_local),    "ii|i"),
-        SF_FUNC("set",           RP_FN(rp_neo_set),           "iiii|i"),
-        SF_FUNC("get",           RP_FN(rp_neo_get),           "i"),
-        SF_FUNC("fill",          RP_FN(rp_neo_fill),          "iii|i"),
-        SF_FUNC("setBrightness", RP_FN(rp_neo_setbrightness), "n"),
-        SF_FUNC("getBrightness", RP_FN(rp_neo_getbrightness), ""),
-        SF_FUNC("getCount",      RP_FN(rp_neo_getcount),      ""),
-        SF_FUNC("show",          RP_FN(rp_neo_show),          ""),
-        SF_FUNC("close",         RP_FN(rp_neo_close),         ""),
-        SF_END
-    };
-
     static const sf_Reg global_tone_methods[] = {
         SF_FUNC("init",  RP_FN(ch_tone_init_local), "i"),
         SF_FUNC("play",  RP_FN(ch_tone_play),       "n|i"),
@@ -346,9 +394,67 @@ static inline int chaino_register_tables(sf_State *S,
         SF_END
     };
 
+    static const sf_Reg global_i2c_methods[] = {
+        SF_FUNC("init",      RP_FN(rp_i2c_init),      "ii|i"),
+        SF_FUNC("scan",      RP_FN(rp_i2c_scan),      ""),
+        SF_FUNC("write",     RP_FN(rp_i2c_write),     "il"),
+        SF_FUNC("read",      RP_FN(rp_i2c_read),      "ii"),
+        SF_FUNC("writeRead", RP_FN(rp_i2c_writeread), "ili"),
+        SF_FUNC("setFreq",   RP_FN(rp_i2c_setfreq),   "i"),
+        SF_FUNC("getFreq",   RP_FN(rp_i2c_getfreq),   ""),
+        SF_FUNC("close",     RP_FN(rp_i2c_close),     ""),
+        SF_END
+    };
+
+    static const sf_Reg global_spi_methods[] = {
+        SF_FUNC("init",     RP_FN(rp_spi_init),     "i|aaii"),
+        SF_FUNC("write",    RP_FN(rp_spi_write),    "l"),
+        SF_FUNC("read",     RP_FN(rp_spi_read),     "i|i"),
+        SF_FUNC("transfer", RP_FN(rp_spi_transfer), "l"),
+        SF_FUNC("setFreq",  RP_FN(rp_spi_setfreq),  "i"),
+        SF_FUNC("getFreq",  RP_FN(rp_spi_getfreq),  ""),
+        SF_FUNC("close",    RP_FN(rp_spi_close),    ""),
+        SF_END
+    };
+
+    static const sf_Reg global_uart_methods[] = {
+        SF_FUNC("init",      RP_FN(rp_uart_init),      "aa|i"),
+        SF_FUNC("write",     RP_FN(rp_uart_write),     "a"),
+        SF_FUNC("available", RP_FN(rp_uart_available), ""),
+        SF_FUNC("read",      RP_FN(rp_uart_read),      "|ii"),
+        SF_FUNC("readStr",   RP_FN(rp_uart_readstr),   "|ii"),
+        SF_FUNC("readLine",  RP_FN(rp_uart_readline),  "|i"),
+        SF_FUNC("flush",     RP_FN(rp_uart_flush),     "|i"),
+        SF_FUNC("clear",     RP_FN(rp_uart_clear),     ""),
+        SF_FUNC("setBaud",   RP_FN(rp_uart_setbaud),   "i"),
+        SF_FUNC("getBaud",   RP_FN(rp_uart_getbaud),   ""),
+        SF_FUNC("getErrors", RP_FN(rp_uart_geterrors), "|b"),
+        SF_FUNC("close",     RP_FN(rp_uart_close),     ""),
+        SF_END
+    };
+
+    static const sf_Reg global_pio_methods[] = {
+        SF_FUNC("init",        RP_FN(rp_pio_init),        "ld"),
+        SF_FUNC("start",       RP_FN(rp_pio_start),       ""),
+        SF_FUNC("stop",        RP_FN(rp_pio_stop),        ""),
+        SF_FUNC("restart",     RP_FN(rp_pio_restart),     ""),
+        SF_FUNC("setFreq",     RP_FN(rp_pio_setfreq),     "n"),
+        SF_FUNC("getFreq",     RP_FN(rp_pio_getfreq),     ""),
+        SF_FUNC("put",         RP_FN(rp_pio_put),         "i|i"),
+        SF_FUNC("putAll",      RP_FN(rp_pio_putall),      "l|i"),
+        SF_FUNC("get",         RP_FN(rp_pio_get),         "|i"),
+        SF_FUNC("waitTxEmpty", RP_FN(rp_pio_waittxempty), "|i"),
+        SF_FUNC("txLevel",     RP_FN(rp_pio_txlevel),     ""),
+        SF_FUNC("rxLevel",     RP_FN(rp_pio_rxlevel),     ""),
+        SF_FUNC("clearFifos",  RP_FN(rp_pio_clearfifos),  ""),
+        SF_FUNC("exec",        RP_FN(rp_pio_exec),        "i"),
+        SF_FUNC("close",       RP_FN(rp_pio_close),       ""),
+        SF_END
+    };
+
     /* Board-bound rpp.* subclasses inherit all methods and C data from global base classes */
     static const sf_Reg rpp_pin_methods[] = {
-        SF_FUNC("init", RP_FN(rp_pin_init), "oi|ib"),
+        SF_FUNC("init", RP_FN(rp_pin_init), "oi"),
         SF_END
     };
 
@@ -363,7 +469,15 @@ static inline int chaino_register_tables(sf_State *S,
     };
 
     static const sf_Reg rpp_neo_methods[] = {
-        SF_FUNC("init", RP_FN(rp_neo_init), "oii|i"),
+        SF_FUNC("init",          RP_FN(rp_neo_init),          "oii|i"),
+        SF_FUNC("set",           RP_FN(rp_neo_set),           "iiii|i"),
+        SF_FUNC("get",           RP_FN(rp_neo_get),           "i"),
+        SF_FUNC("fill",          RP_FN(rp_neo_fill),          "iii|i"),
+        SF_FUNC("setBrightness", RP_FN(rp_neo_setbrightness), "n"),
+        SF_FUNC("getBrightness", RP_FN(rp_neo_getbrightness), ""),
+        SF_FUNC("getCount",      RP_FN(rp_neo_getcount),      ""),
+        SF_FUNC("show",          RP_FN(rp_neo_show),          ""),
+        SF_FUNC("close",         RP_FN(rp_neo_close),         ""),
         SF_END
     };
 
@@ -375,8 +489,11 @@ static inline int chaino_register_tables(sf_State *S,
     sf_ClassReg global_pin_cls  = { "Pin",      NULL,            NULL, global_pin_methods,  RP_DATA(pin_sz),   RP_FREE(rp_pin_free)  };
     sf_ClassReg global_adc_cls  = { "Adc",      NULL,            NULL, global_adc_methods,  RP_DATA(adc_sz),   RP_FREE(rp_adc_free)  };
     sf_ClassReg global_pwm_cls  = { "Pwm",      NULL,            NULL, global_pwm_methods,  RP_DATA(pwm_sz),   RP_FREE(rp_pwm_free)  };
-    sf_ClassReg global_neo_cls  = { "Neopixel", NULL,            NULL, global_neo_methods,  RP_DATA(neo_sz),   RP_FREE(rp_neo_free)  };
     sf_ClassReg global_tone_cls = { "Tone",     NULL,            NULL, global_tone_methods, RP_DATA(tone_sz),  RP_FREE(ch_tone_free) };
+    sf_ClassReg global_i2c_cls  = { "I2c",      NULL,            NULL, global_i2c_methods,  RP_DATA(i2c_sz),   RP_FREE(rp_i2c_free)  };
+    sf_ClassReg global_spi_cls  = { "Spi",      NULL,            NULL, global_spi_methods,  RP_DATA(spi_sz),   RP_FREE(rp_spi_free)  };
+    sf_ClassReg global_uart_cls = { "Uart",     NULL,            NULL, global_uart_methods, RP_DATA(uart_sz),  RP_FREE(rp_uart_free) };
+    sf_ClassReg global_pio_cls  = { "Pio",      NULL,            NULL, global_pio_methods,  RP_DATA(pio_sz),   RP_FREE(rp_pio_free)  };
 
     sf_ClassReg board_cls  = { "Chaino",   NULL,            NULL, board_methods,    RP_DATA(board_sz), RP_FREE(ch_board_free) };
     sf_ClassReg rp2040_cls = { "Rp2040",   "chaino.Chaino", NULL, rp2040_methods,   0,                 NULL                   };
@@ -385,17 +502,20 @@ static inline int chaino_register_tables(sf_State *S,
     sf_ClassReg pin_cls    = { "Pin",      "Pin",           NULL, rpp_pin_methods,  0,                 NULL                   };
     sf_ClassReg adc_cls    = { "Adc",      "Adc",           NULL, rpp_adc_methods,  0,                 NULL                   };
     sf_ClassReg pwm_cls    = { "Pwm",      "Pwm",           NULL, rpp_pwm_methods,  0,                 NULL                   };
-    sf_ClassReg neo_cls    = { "Neopixel", "Neopixel",      NULL, rpp_neo_methods,  0,                 NULL                   };
+    sf_ClassReg neo_cls    = { "Neopixel", NULL,            NULL, rpp_neo_methods,  RP_DATA(neo_sz),   RP_FREE(rp_neo_free)   };
     sf_ClassReg tone_cls   = { "Tone",     "Tone",          NULL, rpp_tone_methods, 0,                 NULL                   };
 
     int rc;
-    /* 0. Pre-declared global utilities, I/O constants, and local-only device classes */
+    /* 0. Pre-declared global utilities, I/O constants, and local-only hardware classes */
     if ((rc = sf_regs(S, global_regs)) != SF_OK) return rc;
     if ((rc = sf_class(S, &global_pin_cls)) != SF_OK) return rc;
     if ((rc = sf_class(S, &global_adc_cls)) != SF_OK) return rc;
     if ((rc = sf_class(S, &global_pwm_cls)) != SF_OK) return rc;
-    if ((rc = sf_class(S, &global_neo_cls)) != SF_OK) return rc;
     if ((rc = sf_class(S, &global_tone_cls)) != SF_OK) return rc;
+    if ((rc = sf_class(S, &global_i2c_cls)) != SF_OK) return rc;
+    if ((rc = sf_class(S, &global_spi_cls)) != SF_OK) return rc;
+    if ((rc = sf_class(S, &global_uart_cls)) != SF_OK) return rc;
+    if ((rc = sf_class(S, &global_pio_cls)) != SF_OK) return rc;
 
     /* 1. Core 'chaino' module (keeps all 7 utilities for backward source compatibility) */
     if ((rc = sf_module(S, "chaino", chaino_members)) != SF_OK) return rc;

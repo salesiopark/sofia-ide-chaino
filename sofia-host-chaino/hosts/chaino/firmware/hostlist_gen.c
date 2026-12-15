@@ -6,6 +6,7 @@
 
 #define RP_REGS_STUBS 1
 #include "rp_regs.h"
+#include "rp_host.h"
 #include "rp_crc.h"
 
 typedef struct Buf {
@@ -37,7 +38,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "hostlist_gen: sf_newstate failed\n");
         return 1;
     }
-    if (chaino_register_tables(S, 0, 0, 0, 0, 0, 0, 0) != SF_OK) {
+    if (chaino_register_tables(S, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0) != SF_OK) {
         fprintf(stderr, "hostlist_gen: registration failed\n");
         sf_close(S);
         return 1;
@@ -50,6 +51,12 @@ int main(int argc, char **argv) {
     sf_close(S);
 
     hlen = b.len;
+    if (hlen >= RP_HOSTLIST_CAP) {
+        fprintf(stderr, "hostlist_gen: hostlist size (%u) exceeds RP_HOSTLIST_CAP (%u)!\n",
+                (unsigned)hlen, (unsigned)RP_HOSTLIST_CAP);
+        free(b.p);
+        return 1;
+    }
     if (hlen > 0 && b.p[hlen - 1] == '\n')
         hlen--;
     hash = hlen ? rp_crc32(b.p, hlen) : 0u;

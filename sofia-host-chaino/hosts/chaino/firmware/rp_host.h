@@ -22,6 +22,11 @@ void rp_host_reset(void);
 /* Register Chaino host modules ('chaino', 'rpp', 'hana', and future 'oled') on S. */
 int rp_host_register(sf_State *S);
 
+/* Independent LIFO queues for user callbacks and device finalizers. */
+unsigned rp_host_run_exit_hooks(sf_State *S, char *warn, size_t cap);
+void rp_host_keepalive(void);
+void rp_runtime_sample(sf_State *S);
+
 /* Compute the host API hash from a hostlist text (matching sofia-script/2-c sf_hostapihash). */
 uint32_t rp_host_compute_hash_from_list(const char *hostlist, size_t len);
 

@@ -97,6 +97,7 @@ target_link_libraries(sofia_chaino PRIVATE
     hardware_spi
     hardware_sync
     hardware_timer
+    hardware_uart
     hardware_watchdog
     tinyusb_device
     tinyusb_board

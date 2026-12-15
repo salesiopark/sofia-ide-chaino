@@ -28,6 +28,7 @@ pub struct ChainoPaths {
     pub sim_oled: PathBuf,
     pub sim_pico: PathBuf,
     pub examples_dir: PathBuf,
+    pub lib_dir: PathBuf,
     pub docs_dir: PathBuf,
     pub spec_md: PathBuf,
 }
@@ -167,6 +168,7 @@ impl ChainoPaths {
             sim_oled: build_dir.join(format!("sim_chaino_oled{}", exe_ext)),
             sim_pico: build_dir.join(format!("sim_chaino{}", exe_ext)),
             examples_dir: chaino_root.join("examples"),
+            lib_dir: chaino_root.join("lib"),
             docs_dir: chaino_root.join("docs"),
             spec_md: chaino_root.join("docs").join("chaino모듈-명세.md"),
             chaino_root,
@@ -260,7 +262,13 @@ mod integration_tests {
         assert_eq!(hl_hash, info.host_api_hash, "hostlist hash mismatch");
 
         // 3. Compile 01-blink/main.sf via Python compiler
-        let compiled = compiler::compile_sf(&example_sf, &hostlist, &paths.python_exe, &paths.compiler_py)
+        let compiled = compiler::compile_sf(
+            &example_sf,
+            &hostlist,
+            &paths.python_exe,
+            &paths.compiler_py,
+            Some(&paths.lib_dir),
+        )
             .expect("compile 01-blink/main.sf");
         assert_eq!(compiled.host_api_hash, info.host_api_hash);
 
@@ -307,7 +315,13 @@ mod integration_tests {
         let mut client = proto::ChainoClient::new(tx);
         let info = client.verify_chaino_target(None).expect("HELLO");
         let hostlist = client.get_hostlist().expect("GET_HOSTLIST");
-        let compiled = compiler::compile_sf(&sf, &hostlist, &paths.python_exe, &paths.compiler_py)
+        let compiled = compiler::compile_sf(
+            &sf,
+            &hostlist,
+            &paths.python_exe,
+            &paths.compiler_py,
+            Some(&paths.lib_dir),
+        )
             .expect("compile loop.sf");
         assert_eq!(compiled.host_api_hash, info.host_api_hash);
         let slot = client
@@ -388,6 +402,7 @@ mod integration_tests {
                     &hostlist,
                     &paths.python_exe,
                     &paths.compiler_py,
+                    Some(&paths.lib_dir),
                 )
                 .unwrap_or_else(|e| panic!("failed to compile {}/{}: {} ({})", ex.category, ex.id, e.message, e.stderr));
                 assert!(!compiled.bytes.is_empty(), "empty .sfc for {}", ex.id);

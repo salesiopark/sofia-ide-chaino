@@ -117,7 +117,7 @@ pub fn create_chaino_project(parent_dir: &Path, name: &str) -> Result<PathBuf, S
         .map_err(|e| format!("config.sf 생성 실패: {}", e))?;
 
     let main_src = format!(
-        "-- Chaino 프로젝트: {}\nimport hana (Hana, OUT)\n\nlet board = Hana()\nprint('{} started on {{board.who()}}!')\n\nlet led = board.Pin(15, OUT)\nwhile true do\n    led.write(true)\n    sleep(500)\n    led.write(false)\n    sleep(500)\nend\n",
+        "-- Chaino 프로젝트: {}\nimport hana (Hana)\n\nlet board = Hana()\nprint('{} started on {{board.who()}}!')\n\nlet led = board.Pin(15).setOutput()\nwhile true do\n    led.write(true)\n    sleep(500)\n    led.write(false)\n    sleep(500)\nend\n",
         trimmed, trimmed
     );
     fs::write(proj_dir.join("main.sf"), main_src)

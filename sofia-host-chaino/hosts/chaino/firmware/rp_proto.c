@@ -128,7 +128,7 @@ int rp_rx_feed(rp_RxParser *p, uint8_t byte, rp_Frame *out) {
 void rp_txring_init(rp_TxRing *r) {
     r->head = 0;
     r->tail = 0;
-    r->dropped = 0;
+    r->dropped = r->reported = 0;
 }
 
 void rp_txring_write(rp_TxRing *r, const char *s, size_t n, int connected) {
@@ -140,33 +140,34 @@ void rp_txring_write(rp_TxRing *r, const char *s, size_t n, int connected) {
         return;
     }
     head = r->head;
+    uint32_t tail = __atomic_load_n(&r->tail, __ATOMIC_ACQUIRE);
     for (i = 0; i < n; i++) {
         uint32_t next = (head + 1u) & (RP_TX_RING_SIZE - 1u);
-        if (next == r->tail) {
+        if (next == tail) {
             r->dropped += (uint32_t)(n - i);
             break;
         }
         r->data[head] = (uint8_t)s[i];
         head = next;
     }
-    r->head = head;
+    __atomic_store_n(&r->head, head, __ATOMIC_RELEASE);
 }
 
 size_t rp_txring_read(rp_TxRing *r, uint8_t *out, size_t max_len, int *out_had_drop) {
     uint32_t tail = r->tail;
-    uint32_t head = r->head;
+    uint32_t head = __atomic_load_n(&r->head, __ATOMIC_ACQUIRE);
     size_t count = 0;
 
     if (out_had_drop != NULL) {
-        *out_had_drop = (r->dropped != 0u) ? 1 : 0;
-        if (*out_had_drop)
-            r->dropped = 0;
+        uint32_t dropped = r->dropped;
+        *out_had_drop = dropped != r->reported;
+        if (tail != head) r->reported = dropped;
     }
     while (tail != head && count < max_len) {
         out[count++] = r->data[tail];
         tail = (tail + 1u) & (RP_TX_RING_SIZE - 1u);
     }
-    r->tail = tail;
+    __atomic_store_n(&r->tail, tail, __ATOMIC_RELEASE);
     return count;
 }
 
@@ -178,18 +179,42 @@ void rp_cmdq_init(rp_CmdQueue *q) {
 }
 
 int rp_cmdq_push(rp_CmdQueue *q, const rp_Frame *f) {
-    uint32_t next = (q->head + 1u) % RP_CMD_Q_CAP;
-    if (next == q->tail)
-        return 0; /* queue full */
-    q->items[q->head] = *f;
-    q->head = next;
+    uint32_t head = q->head;
+    uint32_t next = (head + 1u) % RP_CMD_Q_CAP;
+    if (next == __atomic_load_n(&q->tail, __ATOMIC_ACQUIRE)) return 0;
+    q->items[head] = *f;
+    __atomic_store_n(&q->head, next, __ATOMIC_RELEASE);
     return 1;
 }
 
+static int rp_cmdq_peek(const rp_CmdQueue *q) {
+    uint32_t tail = q->tail;
+    return tail == __atomic_load_n(&q->head, __ATOMIC_ACQUIRE) ? -1 : q->items[tail].type;
+}
+
 int rp_cmdq_pop(rp_CmdQueue *q, rp_Frame *out) {
-    if (q->tail == q->head)
-        return 0;
-    *out = q->items[q->tail];
-    q->tail = (q->tail + 1u) % RP_CMD_Q_CAP;
+    uint32_t tail = q->tail;
+    if (rp_cmdq_peek(q) < 0) return 0;
+    *out = q->items[tail];
+    __atomic_store_n(&q->tail, (tail + 1u) % RP_CMD_Q_CAP, __ATOMIC_RELEASE);
     return 1;
+}
+
+int rp_output_next(rp_CmdQueue *responses, rp_TxRing *ring, int allow_stream, rp_Frame *out) {
+    int type = rp_cmdq_peek(responses);
+    int barrier = type == RP_PKT_ERROR ||
+                  (type == RP_PKT_STATUS &&
+                   responses->items[responses->tail].payload[0] != RP_STATE_RUNNING);
+    if (barrier || (type < 0 && allow_stream)) {
+        int drop = 0;
+        size_t n = rp_txring_read(ring, out->payload + 1, sizeof out->payload - 1, &drop);
+        if (n) {
+            out->type = RP_PKT_STDOUT;
+            out->seq = 0;
+            out->len = (uint16_t)(n + 1);
+            out->payload[0] = (uint8_t)drop;
+            return 1;
+        }
+    }
+    return type >= 0 && rp_cmdq_pop(responses, out);
 }

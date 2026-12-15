@@ -154,6 +154,7 @@ static int master_rpc_internal(uint8_t addr, uint8_t op, uint32_t session_id,
     ch_Frame req;
     memset(&req, 0, sizeof(req));
     req.op = op;
+    if (op == CH_OP_SESSION_BEGIN) req.flags |= CH_FLAG_LEASE;
     req.status = 0;
     req.session_id = session_id;
     req.seq = chaino_master_next_seq();
@@ -451,6 +452,7 @@ int chaino_master_scan_addrs(uint8_t out_addrs[CH_I2C_ADDR_COUNT]) {
 
 static uint8_t  g_slave_addr = CH_I2C_ADDR_DEFAULT;
 static char     g_slave_fw_ver[24] = "0.3.1";
+static uint64_t g_lease_deadline;
 static uint32_t g_slave_active_session = 0u;
 static int      g_slave_has_last = 0;
 static uint32_t g_slave_last_session = 0u;
@@ -491,6 +493,7 @@ void chaino_slave_init(uint8_t self_addr, const char *fw_version) {
     snprintf(g_slave_fw_ver, sizeof(g_slave_fw_ver), "%s",
              (fw_version && fw_version[0]) ? fw_version : "0.3.1");
     g_slave_active_session = 0u;
+    g_lease_deadline = 0;
     slave_clear_cache();
 
     rp_hal_i2c_slave_init(g_slave_addr, CH_I2C_DEFAULT_HZ);
@@ -501,6 +504,7 @@ void chaino_slave_reset_session(void) {
     chaino_dev_reset();
     chaino_oled_reset(1);
     g_slave_active_session = 0u;
+    g_lease_deadline = 0;
     slave_clear_cache();
 }
 
@@ -556,6 +560,8 @@ static void slave_execute_op(const ch_Frame *req, ch_Frame *resp) {
             chaino_oled_reset(0);
             slave_clear_cache();
             g_slave_active_session = req->session_id;
+            resp->flags = req->flags & CH_FLAG_LEASE;
+            g_lease_deadline = resp->flags ? rp_hal_millis() + CH_LEASE_MS : 0;
             size_t n = strlen(CH_WHO_NAME);
             if (n > CH_PAYLOAD_MAX) n = CH_PAYLOAD_MAX;
             memcpy(resp->payload, CH_WHO_NAME, n);
@@ -564,10 +570,7 @@ static void slave_execute_op(const ch_Frame *req, ch_Frame *resp) {
         }
         case CH_OP_SESSION_END: {
             if (req->session_id == 0u || req->session_id == g_slave_active_session) {
-                chaino_dev_reset();
-                chaino_oled_reset(1);
-                g_slave_active_session = 0u;
-                slave_clear_cache(); /* BUG-13: invalidate prior session's cached response */
+                chaino_slave_reset_session(); /* BUG-13: invalidate prior session's cached response */
             }
             return;
         }
@@ -898,6 +901,11 @@ static void slave_execute_op(const ch_Frame *req, ch_Frame *resp) {
 }
 
 void chaino_slave_poll(void) {
+    if (g_lease_deadline && rp_hal_millis() >= g_lease_deadline) {
+        chaino_slave_reset_session();
+        chaino_oled_flush(rp_hal_micros());
+        slave_publish_simple(0u, CH_ST_NO_REQ, 0u, 0u, NULL);
+    }
     uint8_t raw[CH_FRAME_SIZE];
     if (!rp_hal_i2c_slave_poll_rx(raw)) return;
 
@@ -911,6 +919,15 @@ void chaino_slave_poll(void) {
        so an expired/ended session can never replay a stale cached response. */
     if (req.op >= 0x10u && (req.session_id == 0u || req.session_id != g_slave_active_session)) {
         slave_publish_simple(req.op, CH_ST_SESSION_EXPIRED, req.session_id, req.seq, NULL);
+        return;
+    }
+
+    /* A heartbeat never replaces the last device response used for deduplication. */
+    if (req.op == CH_OP_HEARTBEAT) {
+        int live = g_lease_deadline && req.session_id == g_slave_active_session;
+        if (live) g_lease_deadline = rp_hal_millis() + CH_LEASE_MS;
+        slave_publish_simple(req.op, live ? CH_ST_OK : CH_ST_SESSION_EXPIRED,
+                             req.session_id, req.seq, NULL);
         return;
     }
 
@@ -934,6 +951,8 @@ void chaino_slave_poll(void) {
 
     ch_Frame resp;
     slave_execute_op(&req, &resp);
+    if (g_lease_deadline && req.session_id == g_slave_active_session && resp.status == CH_ST_OK)
+        g_lease_deadline = rp_hal_millis() + CH_LEASE_MS;
 
     uint8_t resp_wire[CH_FRAME_SIZE];
     chaino_frame_encode(&resp, resp_wire);

@@ -1,0 +1,90 @@
+-- Chaino standard library: lib.servo (50 Hz RC servo motor driver on top of Pwm)
+-- Usage:
+--   import lib.servo as sv
+--   let s = sv.Servo(15)
+--   s.setAngle(90)
+--   sleep(500)
+--   s.close()
+
+import chaino as ch
+const _PERIOD_US = 20000.0 -- 50 Hz standard RC servo period
+
+class Servo
+    let _pwm = nil
+    let _minUs = 500.0
+    let _maxUs = 2500.0
+    let _maxAngle = 180.0
+    let _angle = 0.0
+    let _exitId = nil
+    let _active = false
+
+    func init(pin, minUs = 500, maxUs = 2500, maxAngle = 180)
+        if type(minUs) ~= 'num' or type(maxUs) ~= 'num' or minUs < 200 or maxUs > 3000 or minUs >= maxUs then
+            error('lib.servo.Servo: invalid pulse range (200 <= minUs < maxUs <= 3000)')
+        end
+        if type(maxAngle) ~= 'num' or maxAngle <= 0 or maxAngle > 360 then
+            error('lib.servo.Servo: maxAngle must be > 0 and <= 360')
+        end
+        self._minUs = minUs
+        self._maxUs = maxUs
+        self._maxAngle = maxAngle
+        -- Reserve cleanup before touching hardware. Roll back both on partial init.
+        self._exitId = ch.onDeviceExit(func() self.close() end)
+        let ok, msg = pcall(func()
+            self._pwm = Pwm(pin, 50)
+            self._active = true
+            self.setAngle(maxAngle / 2)
+        end)
+        if not ok then
+            if self._pwm ~= nil then
+                self._pwm.close()
+                self._pwm = nil
+            end
+            self._active = false
+            ch.onDeviceExit(self._exitId)
+            self._exitId = nil
+            error(msg)
+        end
+    end
+
+    func _requireOpen()
+        if not self._active then
+            error('lib.servo.Servo is closed')
+        end
+    end
+
+    func setPulseUs(us)
+        self._requireOpen()
+        if type(us) ~= 'num' or us ~= us or us < self._minUs or us > self._maxUs then
+            error('lib.servo.Servo: pulse must be from {self._minUs} to {self._maxUs} us')
+        end
+        self._pwm.setDuty(us / _PERIOD_US)
+        self._angle = ((us - self._minUs) / (self._maxUs - self._minUs)) * self._maxAngle
+    end
+
+    func setAngle(deg)
+        self._requireOpen()
+        if type(deg) ~= 'num' or deg ~= deg or deg < 0 or deg > self._maxAngle then
+            error('lib.servo.Servo: angle must be from 0 to {self._maxAngle}')
+        end
+        let us = self._minUs + (deg / self._maxAngle) * (self._maxUs - self._minUs)
+        self._pwm.setDuty(us / _PERIOD_US)
+        self._angle = deg
+    end
+
+    func getAngle()
+        self._requireOpen()
+        return self._angle
+    end
+
+    func close()
+        if not self._active then
+            return
+        end
+        self._pwm.close()
+        self._pwm = nil
+        ch.onDeviceExit(self._exitId)
+        self._exitId = nil
+        self._active = false
+    end
+end

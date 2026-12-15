@@ -1,0 +1,261 @@
+-- Chaino standard library: lib.neopixel (WS2812/SK6812 driver written in SofiaScript on top of Pio)
+-- Usage:
+--   import lib.neopixel as np
+--   let strip = np.Neopixel(16, 8)         -- default order: np.GRB
+--   let stripW = np.Neopixel(15, 8, np.GRBW)
+--   strip.setBrightness(0.25)
+--   strip.fill(0, 180, 255)
+--   strip.show()
+--   strip.close()
+
+import chaino as ch
+import bit
+
+-- Pixel color order constants (matching rpp.GRB..RGBW values)
+const GRB  = 10
+const RGB  = 11
+const GRBW = 12
+const RGBW = 13
+
+-- RP2040 PIO WS2812/SK6812 5/5/9 program @ 15.2 MHz (19 cycles / bit = 800 kHz, sideset 1 pin)
+const _WS2812_PROG = { 0x6821, 0x1423, 0x1400, 0xA442 }
+const _WS2812_FREQ = 15200000
+const _LATCH_MS    = 0.3
+
+class Neopixel
+    let _pio = nil
+    let _count = 0
+    let _order = GRB
+    let _bpp = 3
+    let _brightness = 1.0
+    let _pixels = {}
+    let _lastTxMs = 0.0
+    let _exitId = nil
+    let _active = false
+
+    func init(pin, count, order = GRB)
+        if type(pin) ~= 'num' or math.floor(pin) ~= pin or pin < 0 or pin > 29 then
+            error('lib.neopixel.Neopixel: invalid GPIO pin')
+        end
+        if type(count) ~= 'num' or math.floor(count) ~= count or count < 1 or count > 256 then
+            error('lib.neopixel.Neopixel: count must be from 1 to 256')
+        end
+        if order ~= GRB and order ~= RGB and order ~= GRBW and order ~= RGBW then
+            error('lib.neopixel.Neopixel: order must be GRB, RGB, GRBW, or RGBW')
+        end
+
+        self._count = count
+        self._order = order
+        if order == GRBW or order == RGBW then
+            self._bpp = 4
+        else
+            self._bpp = 3
+        end
+        self._brightness = 1.0
+        self._pixels = {}
+        for _ = 0, count - 1 do
+            self._pixels:push({0, 0, 0, 0})
+        end
+
+        let thresh = 24
+        if self._bpp == 4 then
+            thresh = 32
+        end
+        -- Reserve cleanup before touching hardware. Roll back both on partial init.
+        self._exitId = ch.onDeviceExit(func() self.close() end)
+        let ok, msg = pcall(func()
+            self._pio = Pio(_WS2812_PROG, {
+                freq = _WS2812_FREQ,
+                wrapTarget = 0,
+                wrap = 3,
+                sidesetBase = pin,
+                sidesetBits = 1,
+                outShiftRight = false,
+                autopull = true,
+                pullThresh = thresh,
+                fifoJoin = 'tx',
+                autoStart = true
+            })
+
+            self._active = true
+            self._waitMs(_LATCH_MS)
+            self.show() -- blackout frame on init
+        end)
+        if not ok then
+            if self._pio ~= nil then
+                self._pio.close()
+                self._pio = nil
+            end
+            self._active = false
+            ch.onDeviceExit(self._exitId)
+            self._exitId = nil
+            error(msg)
+        end
+    end
+
+    func _requireOpen()
+        if not self._active then
+            error('lib.neopixel.Neopixel is closed')
+        end
+    end
+
+    func _checkIdx(idx)
+        if type(idx) ~= 'num' or math.floor(idx) ~= idx or idx < 0 or idx >= self._count then
+            error('lib.neopixel.Neopixel: index must be from 0 to {self._count - 1}')
+        end
+    end
+
+    func _checkByte(v, label)
+        if type(v) ~= 'num' or math.floor(v) ~= v or v < 0 or v > 255 then
+            error('lib.neopixel.Neopixel: {label} must be an integer 0..255')
+        end
+        return v
+    end
+
+    func _scale(v)
+        let s = math.floor(v * self._brightness + 0.5)
+        if s < 0 then return 0 end
+        if s > 255 then return 255 end
+        return s
+    end
+
+    func _packWord(px)
+        let r = self._scale(px[0])
+        let g = self._scale(px[1])
+        let b = self._scale(px[2])
+        let w = 0
+        if self._bpp == 4 then
+            w = self._scale(px[3])
+        end
+        if self._order == RGB then
+            return bit.bor(bit.shl(r, 24), bit.shl(g, 16), bit.shl(b, 8))
+        elseif self._order == GRBW then
+            return bit.bor(bit.shl(g, 24), bit.shl(r, 16), bit.shl(b, 8), w)
+        elseif self._order == RGBW then
+            return bit.bor(bit.shl(r, 24), bit.shl(g, 16), bit.shl(b, 8), w)
+        else
+            return bit.bor(bit.shl(g, 24), bit.shl(r, 16), bit.shl(b, 8))
+        end
+    end
+
+    func _waitMs(ms)
+        let t0 = millis()
+        while (millis() - t0) < ms do
+        end
+    end
+
+    func _waitLatch()
+        if self._lastTxMs > 0 then
+            let elapsed = millis() - self._lastTxMs
+            if elapsed < _LATCH_MS then
+                self._waitMs(_LATCH_MS - elapsed)
+            end
+        end
+    end
+
+    func set(idx, r, g, b, w = nil)
+        self._requireOpen()
+        self._checkIdx(idx)
+        self._checkByte(r, 'r')
+        self._checkByte(g, 'g')
+        self._checkByte(b, 'b')
+        let wv = 0
+        if w ~= nil then
+            if self._bpp ~= 4 then
+                error('lib.neopixel.Neopixel: white channel is only valid for GRBW or RGBW')
+            end
+            wv = self._checkByte(w, 'w')
+        end
+        let px = self._pixels[idx]
+        px[0] = r
+        px[1] = g
+        px[2] = b
+        px[3] = wv
+    end
+
+    func get(idx)
+        self._requireOpen()
+        self._checkIdx(idx)
+        let px = self._pixels[idx]
+        if self._bpp == 4 then
+            return {px[0], px[1], px[2], px[3]}
+        end
+        return {px[0], px[1], px[2]}
+    end
+
+    func fill(r, g, b, w = nil)
+        self._requireOpen()
+        self._checkByte(r, 'r')
+        self._checkByte(g, 'g')
+        self._checkByte(b, 'b')
+        let wv = 0
+        if w ~= nil then
+            if self._bpp ~= 4 then
+                error('lib.neopixel.Neopixel: white channel is only valid for GRBW or RGBW')
+            end
+            wv = self._checkByte(w, 'w')
+        end
+        for i = 0, self._count - 1 do
+            let px = self._pixels[i]
+            px[0] = r
+            px[1] = g
+            px[2] = b
+            px[3] = wv
+        end
+    end
+
+    func setBrightness(val)
+        self._requireOpen()
+        if type(val) ~= 'num' or val ~= val or val < 0.0 or val > 1.0 then
+            error('lib.neopixel.Neopixel: brightness must be from 0 to 1')
+        end
+        self._brightness = val
+    end
+
+    func getBrightness()
+        self._requireOpen()
+        return self._brightness
+    end
+
+    func getCount()
+        self._requireOpen()
+        return self._count
+    end
+
+    func show()
+        self._requireOpen()
+        self._waitLatch()
+        let words = {}
+        for i = 0, self._count - 1 do
+            words:push(self._packWord(self._pixels[i]))
+        end
+        self._pio.putAll(words)
+        self._pio.waitTxEmpty()
+        -- Wait for final word to shift out of OSR (RGB 38us / RGBW 48us)
+        if self._bpp == 4 then
+            self._waitMs(0.048)
+        else
+            self._waitMs(0.038)
+        end
+        self._lastTxMs = millis()
+    end
+
+    func close()
+        if not self._active then
+            return
+        end
+        self._waitLatch()
+        let zeros = {}
+        for _ = 0, self._count - 1 do
+            zeros:push(0)
+        end
+        self._pio.putAll(zeros)
+        self._pio.waitTxEmpty()
+        self._waitMs(0.048)
+        self._pio.close()
+        self._pio = nil
+        ch.onDeviceExit(self._exitId)
+        self._exitId = nil
+        self._active = false
+    end
+end

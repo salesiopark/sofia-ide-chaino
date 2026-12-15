@@ -2,15 +2,13 @@
 import hana
 
 let board = hana.Hana()
-let led = board.Pin(15, hana.OUT)
-let btn = board.Pin(14, hana.IN_PULL_UP)
+let led = board.Pin(15).setOutput()
+let btn = board.Pin(14).setInput(PULL_UP)
 
 btn.onChange(func(level)
-    if not level then
-        led.toggle()
-        print("Button pressed -> LED toggled")
-    end
-end)
+    led.toggle()
+    print("Button pressed -> LED toggled")
+end, FALLING)
 
 print("Waiting for button on GP14...")
 sleep(300)

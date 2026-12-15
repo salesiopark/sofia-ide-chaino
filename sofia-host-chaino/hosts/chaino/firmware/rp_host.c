@@ -105,13 +105,25 @@ typedef struct ch_RemoteNodeTrack {
     uint8_t  active;
     uint8_t  addr;
     uint16_t open_devs;
+    uint64_t heartbeat_due;
 } ch_RemoteNodeTrack;
 
 static char g_fw_version[24] = "0.3.0";
 static uint32_t g_vm_session_id = 1u;
 static ch_RemoteNodeTrack g_remote_nodes[CH_MAX_REMOTE_NODES];
+#define RP_MAX_EXIT_HOOKS 32u
+
+typedef struct rp_ExitHook {
+    uint32_t id;
+    int      ref;
+} rp_ExitHook;
+
 static int g_local_pin_cb[RP_MAX_PINS];
+static uint8_t g_local_pin_edge[RP_MAX_PINS];
 static int g_in_callback = 0;
+static rp_ExitHook g_exit_hooks[2 * RP_MAX_EXIT_HOOKS];
+static uint32_t g_exit_next_id = 1u;
+static int g_in_exit_hooks = 0;
 
 /* Include shared registration tables AFTER forward declarations */
 #include "rp_regs.h"
@@ -200,11 +212,13 @@ static int check_i2c_addr(sf_Call *c, int arg_idx, int64_t addr, int allow_zero)
     return (int)addr;
 }
 
-static uint8_t check_pin_mode(sf_Call *c, int arg_idx, int64_t m) {
-    if (m != RP_PIN_OUT && m != RP_PIN_IN && m != RP_PIN_IN_PULL_UP && m != RP_PIN_IN_PULL_DOWN) {
-        sf_argerror(c, arg_idx, "must be rpp.OUT, IN, IN_PULL_UP, or IN_PULL_DOWN");
+static const char *pin_mode_name(uint8_t m) {
+    switch (m) {
+        case RP_PIN_OUT:          return "output";
+        case RP_PIN_IN_PULL_UP:   return "input_pull_up";
+        case RP_PIN_IN_PULL_DOWN: return "input_pull_down";
+        default:                  return "input";
     }
-    return (uint8_t)m;
 }
 
 static uint8_t check_neo_order(sf_Call *c, int arg_idx, int64_t ord) {
@@ -275,16 +289,35 @@ static void hana_factory_call(sf_Call *c, const char *host_cls_name) {
 
 /* ---------------- Local Pin IRQ dispatch ---------------- */
 
-static void dispatch_pin_events(sf_Call *c) {
-    sf_State *S = sf_state(c);
+/* Core 0 only. Never perform an I2C transaction from an interrupt or Core 1. */
+static uint64_t next_heartbeat_check;
+void rp_host_keepalive(void) {
+    if (g_in_exit_hooks || rp_hal_stop_requested()) return;
+    uint64_t now = rp_hal_millis();
+    if (now < next_heartbeat_check) return;
+    next_heartbeat_check = now + 10u;
+    for (unsigned i = 0; i < CH_MAX_REMOTE_NODES; ++i) {
+        ch_RemoteNodeTrack *n = &g_remote_nodes[i];
+        if (!n->active || !n->heartbeat_due || now < n->heartbeat_due) continue;
+        char err[64];
+        int rc = chaino_master_rpc(n->addr, CH_OP_HEARTBEAT, g_vm_session_id,
+                                   NULL, 0, NULL, 20u, err, sizeof err);
+        n->heartbeat_due = rc == CH_RPC_ERR_SESSION_EXPIRED ? 0 : now + CH_HEARTBEAT_MS;
+        if (rc == CH_RPC_ERR_STOPPED) break;
+    }
+}
+
+static int dispatch_pin_events(sf_State *S, sf_Call *c, unsigned limit) {
     rp_PinEvent ev;
-    while (rp_hal_pin_event_pop(&ev)) {
-        if (rp_hal_stop_requested()) return;
+    if (g_in_exit_hooks || g_in_callback) return 0;
+    while (limit-- && rp_hal_pin_event_pop(&ev)) {
+        if (rp_hal_stop_requested()) return 0;
         if (ev.pin >= RP_MAX_PINS) continue;
         if (chaino_dev_pin_owner_kind(ev.pin) != RP_OWN_PIN) continue;
         if (ev.gen != chaino_dev_pin_gen(ev.pin)) continue;
         int cb_ref = g_local_pin_cb[ev.pin];
         if (cb_ref == 0) continue;
+        if ((ev.events & g_local_pin_edge[ev.pin]) == 0u) continue;
 
         sf_Value cb = sf_getref(S, cb_ref);
         if (sf_type(cb) != SF_TYPE_FUNC) continue;
@@ -301,10 +334,25 @@ static void dispatch_pin_events(sf_Call *c) {
             char copy[192];
             snprintf(copy, sizeof(copy), "%s", (msg && msg[0]) ? msg : "pin callback error");
             sf_settop(S, base);
+            if (!c) return -1; /* VM propagates the protected callback error */
             sf_error(c, "%s", copy);
         }
         sf_settop(S, base);
     }
+    return 0;
+}
+
+int rp_vm_loop_service(sf_State *S) {
+    static uint64_t next_us;
+    if (rp_hal_stop_requested()) { sf_request_stop(S); return 0; }
+    if (g_in_exit_hooks) return 0;
+    uint64_t now = rp_hal_micros();
+    if (now < next_us) return 0;
+    next_us = now + 1000u;
+    rp_host_keepalive();
+    rp_runtime_sample(S);
+    chaino_oled_service(now);
+    return dispatch_pin_events(S, NULL, 4);
 }
 
 /* ---------------- Module-level utilities ---------------- */
@@ -317,19 +365,21 @@ static void rp_fn_sleep(sf_Call *c) {
     if (isnan(ms) || isinf(ms) || ms < 0.0 || ms > RP_SLEEP_MAX_MS) {
         sf_argerror(c, 0, "must be from 0 to %g", RP_SLEEP_MAX_MS);
     }
-    uint64_t start = rp_hal_millis();
-    uint64_t dur = (uint64_t)ms;
+    uint64_t start_us = rp_hal_micros();
+    uint64_t dur_us = (uint64_t)llround(ms * 1000.0);
     while (1) {
-        dispatch_pin_events(c);
+        dispatch_pin_events(sf_state(c), c, 64);
+        rp_host_keepalive();
+        if (!g_in_exit_hooks) rp_runtime_sample(sf_state(c));
         chaino_oled_service(rp_hal_micros());
         if (rp_hal_stop_requested()) {
             sf_request_stop(sf_state(c));
             return;
         }
-        uint64_t elapsed = rp_hal_millis() - start;
-        if (elapsed >= dur) break;
-        uint64_t rem = dur - elapsed;
-        rp_hal_sleep_ms_step(rem > 5u ? 5u : (uint32_t)rem);
+        uint64_t elapsed_us = rp_hal_micros() - start_us;
+        if (elapsed_us >= dur_us) break;
+        uint64_t rem_us = dur_us - elapsed_us;
+        rp_hal_sleep_us_step(rem_us > 5000u ? 5000u : (uint32_t)rem_us);
     }
 }
 
@@ -337,7 +387,9 @@ static void rp_fn_poll(sf_Call *c) {
     if (g_in_callback > 0) {
         sf_error(c, "poll cannot be called inside a Pin.onChange callback");
     }
-    dispatch_pin_events(c);
+    dispatch_pin_events(sf_state(c), c, 64);
+    rp_host_keepalive();
+    if (!g_in_exit_hooks) rp_runtime_sample(sf_state(c));
     chaino_oled_service(rp_hal_micros());
     if (rp_hal_stop_requested()) {
         sf_request_stop(sf_state(c));
@@ -345,15 +397,103 @@ static void rp_fn_poll(sf_Call *c) {
 }
 
 static void rp_fn_millis(sf_Call *c) {
-    sf_retnum(c, (double)rp_hal_millis());
-}
-
-static void rp_fn_micros(sf_Call *c) {
-    sf_retnum(c, (double)rp_hal_micros());
+    sf_retnum(c, (double)rp_hal_micros() / 1000.0);
 }
 
 static void rp_fn_memused(sf_Call *c) {
     sf_retnum(c, (double)sf_memused(sf_state(c)));
+}
+
+static void register_exit(sf_Call *c, int device) {
+    rp_ExitHook *hooks = g_exit_hooks + (device ? RP_MAX_EXIT_HOOKS : 0);
+    sf_State *S = sf_state(c);
+    sf_Value arg = sf_arg(c, 0);
+    int ty = sf_type(arg);
+    if (ty == SF_TYPE_FUNC) {
+        if (g_in_exit_hooks > 0) {
+            sf_error(c, "onExit cannot register new hooks while exiting");
+        }
+        for (uint32_t i = 0; i < RP_MAX_EXIT_HOOKS; i++) {
+            if (hooks[i].ref == 0) {
+                int r = sf_ref(S, arg);
+                if (r == 0) sf_error(c, "out of memory");
+                uint32_t id = g_exit_next_id++;
+                if (id == 0u) id = g_exit_next_id++;
+                hooks[i].id = id;
+                hooks[i].ref = r;
+                sf_retnum(c, (double)id);
+                return;
+            }
+        }
+        sf_error(c, "too many %s hooks (max %u)", device ? "onDeviceExit" : "onExit", (unsigned)RP_MAX_EXIT_HOOKS);
+    } else if (ty == SF_TYPE_NUM) {
+        double d = sf_tonumber(arg);
+        if (isnan(d) || isinf(d) || floor(d) != d || d < 1.0 || d > 4294967295.0) {
+            sf_argerror(c, 0, "invalid onExit handle id");
+        }
+        uint32_t id = (uint32_t)d;
+        for (uint32_t i = 0; i < RP_MAX_EXIT_HOOKS; i++) {
+            if (hooks[i].ref != 0 && hooks[i].id == id) {
+                int r = hooks[i].ref;
+                hooks[i].ref = 0;
+                hooks[i].id = 0;
+                sf_unref(S, r);
+                break;
+            }
+        }
+        return;
+    } else if (ty == SF_TYPE_NIL) {
+        return;
+    } else {
+        sf_argerror(c, 0, "must be a function (to register) or handle id (to unregister)");
+    }
+}
+
+static void rp_fn_onexit(sf_Call *c) { register_exit(c, 0); }
+static void rp_fn_deviceexit(sf_Call *c) { register_exit(c, 1); }
+
+static unsigned run_exit_queue(sf_State *S, rp_ExitHook *hooks, unsigned budget,
+                               unsigned *skipped, unsigned *timeouts) {
+    unsigned failed = 0;
+    unsigned used = 0;
+    for (unsigned i = 0; i < RP_MAX_EXIT_HOOKS; ++i) used += hooks[i].ref != 0;
+    if (!used) return 0;
+    rp_hal_begin_exit_hooks(S, budget);
+    for (;;) {
+        rp_ExitHook *last = NULL;
+        for (unsigned i = 0; i < RP_MAX_EXIT_HOOKS; ++i) {
+            if (hooks[i].ref && (!last || (int32_t)(hooks[i].id - last->id) > 0))
+                last = &hooks[i];
+        }
+        if (!last) break;
+        int ref = last->ref;
+        *last = (rp_ExitHook){0};
+        if (rp_hal_stop_requested()) {
+            ++*skipped;
+        } else {
+            int base = sf_gettop(S);
+            if (sf_push(S, sf_getref(S, ref)) != SF_OK || sf_pcall(S, 0) != SF_OK)
+                ++failed;
+            sf_settop(S, base);
+        }
+        sf_unref(S, ref);
+    }
+    if (rp_hal_stop_requested()) ++*timeouts;
+    rp_hal_end_exit_hooks();
+    return failed;
+}
+
+unsigned rp_host_run_exit_hooks(sf_State *S, char *warn, size_t cap) {
+    unsigned skipped = 0, timeouts = 0;
+    g_in_exit_hooks = 1;
+    g_in_callback = 0; /* fatal STOP may have unwound a Pin callback */
+    unsigned user = run_exit_queue(S, g_exit_hooks, 150u, &skipped, &timeouts);
+    unsigned device = run_exit_queue(S, g_exit_hooks + RP_MAX_EXIT_HOOKS, 150u, &skipped, &timeouts);
+    g_in_exit_hooks = 0;
+    if (user || device || timeouts || skipped)
+        snprintf(warn, cap, "onExit failed=%u, device failed=%u, timeouts=%u, skipped=%u",
+                 user, device, timeouts, skipped);
+    return user + device + timeouts + skipped;
 }
 
 /* Parse musical note name ('C4', 'C#4', 'Db4', '도', '도#', '라4', '시b3') -> Hz */
@@ -475,6 +615,12 @@ static void board_init_impl(sf_Call *c, uint8_t kind, uint8_t caps) {
 
     if (addr != 0) {
         int existing = remote_find_idx(addr);
+        if (existing < 0) {
+            unsigned i = 0;
+            while (i < CH_MAX_REMOTE_NODES && g_remote_nodes[i].active) ++i;
+            if (i == CH_MAX_REMOTE_NODES)
+                sf_error(c, "too many remote Chaino nodes open (max %u)", CH_MAX_REMOTE_NODES);
+        }
         ch_Frame resp;
         char err[128];
         uint8_t op = (existing >= 0) ? CH_OP_PING : CH_OP_SESSION_BEGIN;
@@ -499,9 +645,12 @@ static void board_init_impl(sf_Call *c, uint8_t kind, uint8_t caps) {
                 sf_error(c, "%s (found: none)", err);
             }
         }
-        if (remote_ensure_tracked(addr) < 0) {
+        int tracked = remote_ensure_tracked(addr);
+        if (tracked < 0) {
             sf_error(c, "too many remote Chaino nodes open (max %u)", CH_MAX_REMOTE_NODES);
         }
+        if (existing < 0 && (resp.flags & CH_FLAG_LEASE))
+            g_remote_nodes[tracked].heartbeat_due = rp_hal_millis() + CH_HEARTBEAT_MS;
     }
 
     b->magic = CH_MAGIC_BOARD;
@@ -651,7 +800,10 @@ static void pin_release(sf_Call *c, ch_PinData *p) {
     sf_State *S = sf_state(c);
     if (p->addr == 0) {
         p->state = RP_OBJ_CLOSED;
-        if (p->pin < RP_MAX_PINS) g_local_pin_cb[p->pin] = 0;
+        if (p->pin < RP_MAX_PINS) {
+            g_local_pin_cb[p->pin] = 0;
+            g_local_pin_edge[p->pin] = 0;
+        }
         chaino_dev_pin_close(p->pin);
     } else {
         if (!remote_close_or_error(c, "Pin", p->addr, CH_OP_PIN_CLOSE, p->pin)) return;
@@ -681,15 +833,6 @@ static void rp_pin_open_common(sf_Call *c, uint8_t addr, int pin_idx) {
     }
     uint8_t mode = RP_PIN_IN;
     int init_out = 0;
-    if (sf_nargs(c) >= pin_idx + 2 && !sf_isnil(c, pin_idx + 1)) {
-        mode = check_pin_mode(c, pin_idx + 1, sf_int(c, pin_idx + 1));
-    }
-    if (sf_nargs(c) >= pin_idx + 3 && !sf_isnil(c, pin_idx + 2)) {
-        if (mode != RP_PIN_OUT) {
-            sf_argerror(c, pin_idx + 2, "initial value is only valid when mode is rpp.OUT");
-        }
-        init_out = sf_bool(c, pin_idx + 2) ? 1 : 0;
-    }
 
     int self_ref = sf_ref(sf_state(c), sf_self(c));
     if (self_ref == 0) sf_error(c, "out of memory");
@@ -701,6 +844,7 @@ static void rp_pin_open_common(sf_Call *c, uint8_t addr, int pin_idx) {
             sf_error(c, "%s", err);
         }
         g_local_pin_cb[pin_i] = 0;
+        g_local_pin_edge[pin_i] = 0;
     } else {
         uint8_t pl[3] = { (uint8_t)pin_i, mode, (uint8_t)init_out };
         char err[128];
@@ -770,43 +914,57 @@ static void rp_pin_toggle(sf_Call *c) {
     rpc_or_error(c, p->addr, CH_OP_PIN_TOGGLE, pl, 1, NULL, 0u);
 }
 
-static void rp_pin_setmode(sf_Call *c) {
-    ch_PinData *p = require_pin(c);
-    uint8_t mode = check_pin_mode(c, 0, sf_int(c, 0));
-    int has_init = 0;
-    int init_out = 0;
-    if (sf_nargs(c) >= 2 && !sf_isnil(c, 1)) {
-        if (mode != RP_PIN_OUT) {
-            sf_argerror(c, 1, "initial value is only valid when mode is rpp.OUT");
-        }
-        has_init = 1;
-        init_out = sf_bool(c, 1) ? 1 : 0;
-    }
+static void rp_pin_apply_mode(sf_Call *c, ch_PinData *p, uint8_t mode, int has_init, int init_out) {
     if (p->addr == 0) {
         char err[128];
         if (chaino_dev_pin_set_mode(p->pin, mode, init_out, has_init,
                                     p->cb_ref != 0, err, sizeof(err)) != 0) {
             sf_error(c, "%s", err);
         }
-        return;
+    } else {
+        uint8_t pl[4] = { p->pin, mode, (uint8_t)has_init, (uint8_t)init_out };
+        rpc_or_error(c, p->addr, CH_OP_PIN_SET_MODE, pl, 4, NULL, 0u);
     }
-    uint8_t pl[4] = { p->pin, mode, (uint8_t)has_init, (uint8_t)init_out };
-    rpc_or_error(c, p->addr, CH_OP_PIN_SET_MODE, pl, 4, NULL, 0u);
+    sf_ret(c, sf_self(c));
+}
+
+static void rp_pin_setoutput(sf_Call *c) {
+    ch_PinData *p = require_pin(c);
+    int has_init = 0;
+    int init_out = 0;
+    if (sf_nargs(c) >= 1 && !sf_isnil(c, 0)) {
+        has_init = 1;
+        init_out = sf_bool(c, 0) ? 1 : 0;
+    }
+    rp_pin_apply_mode(c, p, RP_PIN_OUT, has_init, init_out);
+}
+
+static void rp_pin_setinput(sf_Call *c) {
+    ch_PinData *p = require_pin(c);
+    uint8_t mode = RP_PIN_IN;
+    if (sf_nargs(c) >= 1 && !sf_isnil(c, 0)) {
+        int64_t pull = sf_int(c, 0);
+        if (pull != RP_PIN_IN_PULL_UP && pull != RP_PIN_IN_PULL_DOWN) {
+            sf_argerror(c, 0, "must be PULL_UP, PULL_DOWN, or nil");
+        }
+        mode = (uint8_t)pull;
+    }
+    rp_pin_apply_mode(c, p, mode, 0, 0);
 }
 
 static void rp_pin_getmode(sf_Call *c) {
     ch_PinData *p = require_pin(c);
+    uint8_t mode = RP_PIN_IN;
     if (p->addr == 0) {
-        uint8_t mode = 0;
         char err[128];
         if (chaino_dev_pin_get_mode(p->pin, &mode, err, sizeof(err)) != 0) sf_error(c, "%s", err);
-        sf_retnum(c, (double)mode);
-        return;
+    } else {
+        uint8_t pl[1] = { p->pin };
+        ch_Frame resp;
+        rpc_or_error(c, p->addr, CH_OP_PIN_GET_MODE, pl, 1, &resp, 0u);
+        mode = (resp.len >= 1) ? resp.payload[0] : RP_PIN_IN;
     }
-    uint8_t pl[1] = { p->pin };
-    ch_Frame resp;
-    rpc_or_error(c, p->addr, CH_OP_PIN_GET_MODE, pl, 1, &resp, 0u);
-    sf_retnum(c, resp.len >= 1 ? (double)resp.payload[0] : 0.0);
+    sf_retstr(c, pin_mode_name(mode));
 }
 
 static void rp_pin_onchange(sf_Call *c) {
@@ -820,29 +978,42 @@ static void rp_pin_onchange(sf_Call *c) {
         sf_error(c, "%s", err);
     }
     if (sf_nargs(c) == 0 || sf_isnil(c, 0)) {
-        rp_hal_gpio_irq_enable(p->pin, 0);
+        rp_hal_gpio_irq_enable(p->pin, 0u);
         chaino_dev_pin_bump_gen(p->pin);
         g_local_pin_cb[p->pin] = 0;
+        g_local_pin_edge[p->pin] = 0;
         if (p->cb_ref != 0) {
             int old = p->cb_ref;
             p->cb_ref = 0;
             sf_unref(sf_state(c), old);
         }
+        sf_ret(c, sf_self(c));
         return;
     }
     if (cur_mode == RP_PIN_OUT) {
         sf_error(c, "Pin.onChange cannot be attached to an output pin (GP%u)", p->pin);
     }
+    uint32_t edge_mask = RP_EDGE_BOTH;
+    if (sf_nargs(c) >= 2 && !sf_isnil(c, 1)) {
+        int64_t ev = sf_int(c, 1);
+        if (ev != (int64_t)RP_EDGE_RISE && ev != (int64_t)RP_EDGE_FALL && ev != (int64_t)RP_EDGE_BOTH) {
+            sf_argerror(c, 1, "edge must be RISING, FALLING, or RISING + FALLING");
+        }
+        edge_mask = (uint32_t)ev;
+    }
     int new_ref = sf_ref(sf_state(c), sf_arg(c, 0));
     if (new_ref == 0) sf_error(c, "out of memory");
-    if (rp_hal_gpio_irq_enable(p->pin, 1) != 0) {
+    chaino_dev_pin_bump_gen(p->pin);
+    if (rp_hal_gpio_irq_enable(p->pin, edge_mask) != 0) {
         sf_unref(sf_state(c), new_ref);
         sf_error(c, "failed to enable GPIO IRQ on GP%u", p->pin);
     }
     int old = p->cb_ref;
     p->cb_ref = new_ref;
     g_local_pin_cb[p->pin] = new_ref;
+    g_local_pin_edge[p->pin] = (uint8_t)edge_mask;
     if (old != 0) sf_unref(sf_state(c), old);
+    sf_ret(c, sf_self(c));
 }
 
 static void rp_pin_close(sf_Call *c) {
@@ -1222,10 +1393,6 @@ static void rp_neo_init(sf_Call *c) {
     rp_neo_open_common(c, b->addr, 1);
 }
 
-static void rp_neo_init_local(sf_Call *c) {
-    rp_neo_open_common(c, 0u, 0);
-}
-
 static void rp_neo_set(sf_Call *c) {
     ch_NeoData *n = require_neo(c);
     int64_t idx_i = sf_int(c, 0);
@@ -1518,6 +1685,9 @@ static void ch_tone_free(sf_State *S, void *data) {
     t->state = RP_OBJ_CLOSED;
 }
 
+/* ---------------- User Bus Primitives (I2c, Spi, Uart, Pio) ---------------- */
+#include "rp_host_bus.inc"
+
 /* ---------------- OLED Module Implementation ---------------- */
 #include "rp_host_oled.inc"
 
@@ -1530,6 +1700,10 @@ int rp_host_reset_ex(char *warn_buf, size_t warn_cap) {
     chaino_dev_reset();
     oled_host_reset();
     memset(g_local_pin_cb, 0, sizeof(g_local_pin_cb));
+    memset(g_local_pin_edge, 0, sizeof(g_local_pin_edge));
+    memset(g_exit_hooks, 0, sizeof(g_exit_hooks));
+    g_exit_next_id = 1u;
+    g_in_exit_hooks = 0;
     g_in_callback = 0;
 
     /* 2. End any active remote I2C sessions via stop-immune cleanup RPC (BUG-01/N1)
@@ -1541,6 +1715,7 @@ int rp_host_reset_ex(char *warn_buf, size_t warn_cap) {
     for (uint32_t i = 0; i < CH_MAX_REMOTE_NODES; i++) {
         if (!g_remote_nodes[i].active) continue;
         uint8_t addr = g_remote_nodes[i].addr;
+        g_remote_nodes[i].heartbeat_due = 0;
         g_remote_nodes[i].active = 0;
         g_remote_nodes[i].addr = 0;
         g_remote_nodes[i].open_devs = 0;
@@ -1583,7 +1758,11 @@ int rp_host_register(sf_State *S) {
                                   sizeof(ch_PwmData),
                                   sizeof(ch_NeoData),
                                   sizeof(ch_ToneData),
-                                  sizeof(ch_OledObjData));
+                                  sizeof(ch_OledObjData),
+                                  sizeof(ch_I2cData),
+                                  sizeof(ch_SpiData),
+                                  sizeof(ch_UartData),
+                                  sizeof(ch_PioData));
 }
 
 uint32_t rp_host_compute_hash_from_list(const char *hostlist, size_t len) {

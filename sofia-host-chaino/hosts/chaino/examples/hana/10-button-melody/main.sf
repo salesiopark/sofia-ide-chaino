@@ -3,7 +3,7 @@ import chaino (note)
 import hana
 
 let board = hana.Hana()
-let btn = board.Pin(14, hana.IN_PULL_UP)
+let btn = board.Pin(14).setInput(PULL_UP)
 let bz = board.Tone(28)
 let neo = board.Neopixel(16, 1)
 neo.setBrightness(0.25)
