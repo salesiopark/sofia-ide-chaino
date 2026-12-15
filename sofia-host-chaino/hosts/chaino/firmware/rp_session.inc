@@ -141,8 +141,8 @@ static void core1_send_info(uint8_t seq, uint8_t hello_flags) {
         uint32_t key = vm_enter();
         memcpy(p + pos, g_diag, sizeof g_diag);
         vm_leave(key);
-        rp_put_u32(p + pos + 24, g_stdout_ring.dropped);
-        rp_put_u32(p + pos + 28, g_usb_tx_errors + g_post_errors);
+        rp_put_u32(p + pos + 24, __atomic_load_n(&g_stdout_ring.dropped, __ATOMIC_RELAXED));
+        rp_put_u32(p + pos + 28, g_usb_tx_errors + __atomic_load_n(&g_post_errors, __ATOMIC_RELAXED));
         rp_put_u16(p + pos + 34, platform_stack_used(1));
         pos += sizeof g_diag;
     }

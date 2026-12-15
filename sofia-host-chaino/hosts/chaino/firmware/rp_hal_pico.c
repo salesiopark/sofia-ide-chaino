@@ -1507,13 +1507,18 @@ int rp_hal_pio_set_freq(int sm, double req_hz, double *out_actual_hz) {
 int rp_hal_pio_put(int sm, uint32_t word, uint32_t timeout_ms) {
     if (sm < 0 || sm >= 4) return -1;
     uint64_t deadline = time_us_64() + (uint64_t)timeout_ms * 1000u;
+    uint64_t wait0 = 0;
     while (pio_sm_is_tx_fifo_full(pio1, (uint)sm)) {
         if (rp_hal_stop_requested()) return -2;
-        if (timeout_ms >= 500u) rp_host_keepalive();
-        if (time_us_64() >= deadline) return -1;
+        uint64_t now = time_us_64();
+        if (now >= deadline) return -1;
+        if (!wait0) wait0 = now;
+        else if (now - wait0 >= 50000u) {
+            if (timeout_ms >= 500u) rp_host_keepalive_one();
 #if CH_HAS_LOCAL_OLED
-        chaino_oled_service(time_us_64());
+            chaino_oled_service(now);
 #endif
+        }
         tight_loop_contents();
     }
     pio_sm_put(pio1, (uint)sm, word);
@@ -1524,10 +1529,15 @@ int rp_hal_pio_put_all(int sm, const uint32_t *words, size_t count, uint32_t tim
     if (sm < 0 || sm >= 4 || (!words && count > 0)) return -1;
     uint64_t deadline = time_us_64() + (uint64_t)timeout_ms * 1000u;
     for (size_t i = 0; i < count; i++) {
+        uint64_t wait0 = 0; /* reset per word: only service keepalive after >=50ms stall */
         while (pio_sm_is_tx_fifo_full(pio1, (uint)sm)) {
             if (rp_hal_stop_requested()) return -2;
-            if (timeout_ms >= 500u) rp_host_keepalive();
-            if (time_us_64() >= deadline) return -1;
+            uint64_t now = time_us_64();
+            if (now >= deadline) return -1;
+            if (!wait0) wait0 = now;
+            else if (timeout_ms >= 500u && now - wait0 >= 50000u) {
+                rp_host_keepalive_one();
+            }
             tight_loop_contents();
         }
         pio_sm_put(pio1, (uint)sm, words[i]);
@@ -1538,13 +1548,18 @@ int rp_hal_pio_put_all(int sm, const uint32_t *words, size_t count, uint32_t tim
 int rp_hal_pio_get(int sm, uint32_t *out_word, uint32_t timeout_ms) {
     if (sm < 0 || sm >= 4 || !out_word) return -1;
     uint64_t deadline = time_us_64() + (uint64_t)timeout_ms * 1000u;
+    uint64_t wait0 = 0;
     while (pio_sm_is_rx_fifo_empty(pio1, (uint)sm)) {
         if (rp_hal_stop_requested()) return -2;
-        if (timeout_ms >= 500u) rp_host_keepalive();
-        if (time_us_64() >= deadline) return -1;
+        uint64_t now = time_us_64();
+        if (now >= deadline) return -1;
+        if (!wait0) wait0 = now;
+        else if (now - wait0 >= 50000u) {
+            if (timeout_ms >= 500u) rp_host_keepalive_one();
 #if CH_HAS_LOCAL_OLED
-        chaino_oled_service(time_us_64());
+            chaino_oled_service(now);
 #endif
+        }
         tight_loop_contents();
     }
     *out_word = pio_sm_get(pio1, (uint)sm);
@@ -1556,7 +1571,7 @@ int rp_hal_pio_wait_tx_empty(int sm, uint32_t timeout_ms) {
     uint64_t deadline = time_us_64() + (uint64_t)timeout_ms * 1000u;
     while (!pio_sm_is_tx_fifo_empty(pio1, (uint)sm)) {
         if (rp_hal_stop_requested()) return -2;
-        if (timeout_ms >= 500u) rp_host_keepalive();
+        if (timeout_ms >= 500u) rp_host_keepalive_one();
         if (time_us_64() >= deadline) return -1;
 #if CH_HAS_LOCAL_OLED
         chaino_oled_service(time_us_64());

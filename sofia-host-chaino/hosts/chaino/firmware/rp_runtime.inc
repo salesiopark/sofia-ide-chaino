@@ -90,7 +90,13 @@ static int run_slot(const rp_SlotInfo *slot) {
     }
 
     vm_set_active(NULL);
+    /* Publish cleanup start before RP_STATE_STOPPING so Core 1 (which reads
+       state -> acquire -> g_cleanup_started_ms -> now) always sees now >= started.
+       Worst-case cleanup budget is ~1.2s (150ms user + 150ms device hooks + 300ms
+       remote SESSION_END + up to 3x200ms error posts) against the 1.5s RP_STOP_WDT_MS
+       watchdog ceiling; do not add blocking work inside STOPPING. */
     g_cleanup_started_ms = platform_ms();
+    __atomic_thread_fence(__ATOMIC_RELEASE);
     g_board_state = RP_STATE_STOPPING;
     sample_usage(S);
     unsigned issues = 0;

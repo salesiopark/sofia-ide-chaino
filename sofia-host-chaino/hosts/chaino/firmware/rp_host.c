@@ -242,12 +242,34 @@ static double check_unit_ratio(sf_Call *c, int arg_idx, double r) {
     return r;
 }
 
+static void remote_note_rpc(uint8_t addr, int rc, uint64_t t0) {
+    int idx = remote_find_idx(addr);
+    if (idx < 0) return;
+    ch_RemoteNodeTrack *n = &g_remote_nodes[idx];
+    if (rc == CH_RPC_ERR_SESSION_EXPIRED) {
+        n->heartbeat_due = 0;
+    } else if (rc == CH_RPC_OK && n->heartbeat_due != 0) {
+        n->heartbeat_due = t0 + CH_HEARTBEAT_MS;
+    }
+}
+
+static int remote_rpc(uint8_t addr, uint8_t op,
+                      const uint8_t *req_p, uint8_t req_len,
+                      ch_Frame *out_resp, uint32_t timeout_ms,
+                      char *err_buf, size_t err_cap) {
+    uint64_t t0 = rp_hal_millis();
+    int rc = chaino_master_rpc(addr, op, g_vm_session_id, req_p, req_len,
+                               out_resp, timeout_ms, err_buf, err_cap);
+    remote_note_rpc(addr, rc, t0);
+    return rc;
+}
+
 static void rpc_or_error(sf_Call *c, uint8_t addr, uint8_t op,
                          const uint8_t *req_p, uint8_t req_len,
                          ch_Frame *out_resp, uint32_t timeout_ms) {
     char err[128];
-    if (chaino_master_rpc(addr, op, g_vm_session_id, req_p, req_len, out_resp, timeout_ms,
-                          err, sizeof(err)) != 0) {
+    if (remote_rpc(addr, op, req_p, req_len, out_resp, timeout_ms,
+                   err, sizeof(err)) != 0) {
         sf_error(c, "%s", err);
     }
 }
@@ -275,12 +297,8 @@ static void hana_factory_call(sf_Call *c, const char *host_cls_name) {
     }
     int rc = sf_pcall(S, 1 + nargs);
     if (rc != SF_OK) {
-        sf_Value ev = sf_at(S, -1);
-        const char *msg = sf_tostring(ev, NULL);
-        char copy[192];
-        snprintf(copy, sizeof(copy), "%s", (msg && msg[0]) ? msg : "device creation failed");
         sf_settop(S, base);
-        sf_error(c, "%s", copy);
+        sf_errorpass(c);
     }
     sf_Value obj = sf_at(S, -1);
     sf_ret(c, obj);
@@ -291,20 +309,36 @@ static void hana_factory_call(sf_Call *c, const char *host_cls_name) {
 
 /* Core 0 only. Never perform an I2C transaction from an interrupt or Core 1. */
 static uint64_t next_heartbeat_check;
-void rp_host_keepalive(void) {
-    if (g_in_exit_hooks || rp_hal_stop_requested()) return;
+static unsigned g_hb_cursor;
+
+static void rp_host_keepalive_step(int max_nodes) {
+    if (g_in_exit_hooks || rp_hal_stop_requested() || max_nodes <= 0) return;
     uint64_t now = rp_hal_millis();
     if (now < next_heartbeat_check) return;
     next_heartbeat_check = now + 10u;
-    for (unsigned i = 0; i < CH_MAX_REMOTE_NODES; ++i) {
-        ch_RemoteNodeTrack *n = &g_remote_nodes[i];
-        if (!n->active || !n->heartbeat_due || now < n->heartbeat_due) continue;
+    int sent = 0;
+    for (unsigned step = 0; step < CH_MAX_REMOTE_NODES && sent < max_nodes; ++step) {
+        unsigned idx = (g_hb_cursor + step) % CH_MAX_REMOTE_NODES;
+        ch_RemoteNodeTrack *n = &g_remote_nodes[idx];
+        if (!n->active || !n->heartbeat_due) continue;
+        uint64_t t0 = rp_hal_millis();
+        if (t0 < n->heartbeat_due) continue;
         char err[64];
         int rc = chaino_master_rpc(n->addr, CH_OP_HEARTBEAT, g_vm_session_id,
                                    NULL, 0, NULL, 20u, err, sizeof err);
-        n->heartbeat_due = rc == CH_RPC_ERR_SESSION_EXPIRED ? 0 : now + CH_HEARTBEAT_MS;
+        n->heartbeat_due = rc == CH_RPC_ERR_SESSION_EXPIRED ? 0 : t0 + CH_HEARTBEAT_MS;
+        g_hb_cursor = (idx + 1u) % CH_MAX_REMOTE_NODES;
+        ++sent;
         if (rc == CH_RPC_ERR_STOPPED) break;
     }
+}
+
+void rp_host_keepalive(void) {
+    rp_host_keepalive_step((int)CH_MAX_REMOTE_NODES);
+}
+
+void rp_host_keepalive_one(void) {
+    rp_host_keepalive_step(1);
 }
 
 static int dispatch_pin_events(sf_State *S, sf_Call *c, unsigned limit) {
@@ -322,20 +356,22 @@ static int dispatch_pin_events(sf_State *S, sf_Call *c, unsigned limit) {
         sf_Value cb = sf_getref(S, cb_ref);
         if (sf_type(cb) != SF_TYPE_FUNC) continue;
 
+        /* Invariant: callers run inside a VM protection point (SF_LOOP_SERVICE or a
+           host function), so stack-growth OOM inside sf_push longjmps out directly;
+           the return check below is defensive only. */
         int base = sf_gettop(S);
-        sf_push(S, cb);
-        sf_pushbool(S, ev.level != 0);
+        if (sf_push(S, cb) != SF_OK || sf_pushbool(S, ev.level != 0) != SF_OK) {
+            sf_settop(S, base);
+            if (!c) return -1;
+            sf_errorpass(c);
+        }
         g_in_callback++;
         int rc = sf_pcall(S, 1);
         g_in_callback--;
         if (rc != SF_OK) {
-            sf_Value errv = sf_at(S, -1);
-            const char *msg = sf_tostring(errv, NULL);
-            char copy[192];
-            snprintf(copy, sizeof(copy), "%s", (msg && msg[0]) ? msg : "pin callback error");
             sf_settop(S, base);
-            if (!c) return -1; /* VM propagates the protected callback error */
-            sf_error(c, "%s", copy);
+            if (!c) return -1; /* VM propagates the protected callback error (including OOM) */
+            sf_errorpass(c);   /* preserve S->error intact (OOM identity and original line) */
         }
         sf_settop(S, base);
     }
@@ -623,9 +659,12 @@ static void board_init_impl(sf_Call *c, uint8_t kind, uint8_t caps) {
         }
         ch_Frame resp;
         char err[128];
-        uint8_t op = (existing >= 0) ? CH_OP_PING : CH_OP_SESSION_BEGIN;
-        if (chaino_master_rpc(addr, op, g_vm_session_id, NULL, 0, &resp, 0u,
-                              err, sizeof(err)) != 0) {
+        uint64_t t0 = rp_hal_millis();
+        int rpc_rc = (existing >= 0)
+                         ? remote_rpc(addr, CH_OP_PING, NULL, 0, &resp, 0u, err, sizeof(err))
+                         : chaino_master_rpc(addr, CH_OP_SESSION_BEGIN, g_vm_session_id,
+                                             NULL, 0, &resp, 0u, err, sizeof(err));
+        if (rpc_rc != 0) {
             /* If node absent, scan bus to give a helpful hint (BUG-03: bounded by stored count) */
             ch_ScanNode found[8];
             int total = 0;
@@ -650,7 +689,7 @@ static void board_init_impl(sf_Call *c, uint8_t kind, uint8_t caps) {
             sf_error(c, "too many remote Chaino nodes open (max %u)", CH_MAX_REMOTE_NODES);
         }
         if (existing < 0 && (resp.flags & CH_FLAG_LEASE))
-            g_remote_nodes[tracked].heartbeat_due = rp_hal_millis() + CH_HEARTBEAT_MS;
+            g_remote_nodes[tracked].heartbeat_due = t0 + CH_HEARTBEAT_MS;
     }
 
     b->magic = CH_MAGIC_BOARD;
@@ -717,8 +756,8 @@ static void ch_board_ping(sf_Call *c) {
     }
     ch_Frame resp;
     char err[64];
-    int ok = (chaino_master_rpc(b->addr, CH_OP_PING, g_vm_session_id, NULL, 0, &resp, 0u,
-                                err, sizeof(err)) == 0);
+    int ok = (remote_rpc(b->addr, CH_OP_PING, NULL, 0, &resp, 0u,
+                         err, sizeof(err)) == 0);
     sf_retbool(c, ok);
 }
 
@@ -775,7 +814,7 @@ static int remote_close_or_error(sf_Call *c, const char *cls_name,
                                  uint8_t addr, uint8_t op, uint8_t id_byte) {
     uint8_t pl[1] = { id_byte };
     char err[128];
-    int rc = chaino_master_rpc(addr, op, g_vm_session_id, pl, 1, NULL, 0u, err, sizeof(err));
+    int rc = remote_rpc(addr, op, pl, 1, NULL, 0u, err, sizeof(err));
     if (rc == CH_RPC_OK || rc == CH_RPC_ERR_SESSION_EXPIRED) {
         return 1; /* closed remotely (or slave already rebooted so resource is gone) */
     }
@@ -848,8 +887,7 @@ static void rp_pin_open_common(sf_Call *c, uint8_t addr, int pin_idx) {
     } else {
         uint8_t pl[3] = { (uint8_t)pin_i, mode, (uint8_t)init_out };
         char err[128];
-        if (chaino_master_rpc(addr, CH_OP_PIN_OPEN, g_vm_session_id,
-                              pl, 3, NULL, 0u, err, sizeof(err)) != 0) {
+        if (remote_rpc(addr, CH_OP_PIN_OPEN, pl, 3, NULL, 0u, err, sizeof(err)) != 0) {
             sf_unref(sf_state(c), self_ref);
             sf_error(c, "%s", err);
         }
@@ -1081,8 +1119,7 @@ static void rp_adc_open_common(sf_Call *c, uint8_t addr, int pin_idx) {
     } else {
         uint8_t pl[1] = { (uint8_t)pin_i };
         char err[128];
-        if (chaino_master_rpc(addr, CH_OP_ADC_OPEN, g_vm_session_id,
-                              pl, 1, NULL, 0u, err, sizeof(err)) != 0) {
+        if (remote_rpc(addr, CH_OP_ADC_OPEN, pl, 1, NULL, 0u, err, sizeof(err)) != 0) {
             sf_unref(sf_state(c), self_ref);
             sf_error(c, "%s", err);
         }
@@ -1196,8 +1233,7 @@ static void rp_pwm_open_common(sf_Call *c, uint8_t addr, int pin_idx) {
         pl[0] = (uint8_t)pin_i;
         chaino_put_f64(pl + 1, freq);
         char err[128];
-        if (chaino_master_rpc(addr, CH_OP_PWM_OPEN, g_vm_session_id,
-                              pl, 9, NULL, 0u, err, sizeof(err)) != 0) {
+        if (remote_rpc(addr, CH_OP_PWM_OPEN, pl, 9, NULL, 0u, err, sizeof(err)) != 0) {
             sf_unref(sf_state(c), self_ref);
             sf_error(c, "%s", err);
         }
@@ -1364,8 +1400,7 @@ static void rp_neo_open_common(sf_Call *c, uint8_t addr, int pin_idx) {
         pl[3] = order;
         ch_Frame resp;
         char err[128];
-        if (chaino_master_rpc(addr, CH_OP_NEO_OPEN, g_vm_session_id,
-                              pl, 4, &resp, 0u, err, sizeof(err)) != 0) {
+        if (remote_rpc(addr, CH_OP_NEO_OPEN, pl, 4, &resp, 0u, err, sizeof(err)) != 0) {
             sf_unref(sf_state(c), self_ref);
             sf_error(c, "%s", err);
         }
@@ -1599,8 +1634,7 @@ static void ch_tone_open_common(sf_Call *c, uint8_t addr, int pin_idx) {
     } else {
         uint8_t pl[1] = { (uint8_t)pin_i };
         char err[128];
-        if (chaino_master_rpc(addr, CH_OP_TONE_OPEN, g_vm_session_id,
-                              pl, 1, NULL, 0u, err, sizeof(err)) != 0) {
+        if (remote_rpc(addr, CH_OP_TONE_OPEN, pl, 1, NULL, 0u, err, sizeof(err)) != 0) {
             sf_unref(sf_state(c), self_ref);
             sf_error(c, "%s", err);
         }
@@ -1705,6 +1739,8 @@ int rp_host_reset_ex(char *warn_buf, size_t warn_cap) {
     g_exit_next_id = 1u;
     g_in_exit_hooks = 0;
     g_in_callback = 0;
+    next_heartbeat_check = 0;
+    g_hb_cursor = 0;
 
     /* 2. End any active remote I2C sessions via stop-immune cleanup RPC (BUG-01/N1)
           Bounded total budget (300 ms) and per-node cap (60 ms) to stay well within watchdog. */

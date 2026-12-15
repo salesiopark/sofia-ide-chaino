@@ -16,7 +16,9 @@ static void handle_command(const rp_Frame *cmd) {
         if (g_board_role == CH_ROLE_SLAVE) {
             chaino_slave_reset_session();
             chaino_oled_flush(rp_hal_micros());
-        } else {
+        } else if (g_board_state != RP_STATE_SAFE) {
+            /* Policy: SAFE mode is cleared only by an explicit valid RUN (or reboot),
+               never by STOP, so board state and Amber status LED stay consistent. */
             g_board_state = RP_STATE_IDLE;
         }
         send_ack(RP_PKT_STOP, cmd->seq, 0);

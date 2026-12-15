@@ -25,6 +25,7 @@ int rp_host_register(sf_State *S);
 /* Independent LIFO queues for user callbacks and device finalizers. */
 unsigned rp_host_run_exit_hooks(sf_State *S, char *warn, size_t cap);
 void rp_host_keepalive(void);
+void rp_host_keepalive_one(void);
 void rp_runtime_sample(sf_State *S);
 
 /* Compute the host API hash from a hostlist text (matching sofia-script/2-c sf_hostapihash). */

@@ -131,12 +131,18 @@ void rp_txring_init(rp_TxRing *r) {
     r->dropped = r->reported = 0;
 }
 
+/* Single-producer (Core 0) helper: avoids __atomic_fetch_add on Cortex-M0+ (no LDREX/STREX). */
+static void txring_add_dropped(rp_TxRing *r, uint32_t delta) {
+    uint32_t cur = __atomic_load_n(&r->dropped, __ATOMIC_RELAXED);
+    __atomic_store_n(&r->dropped, cur + delta, __ATOMIC_RELAXED);
+}
+
 void rp_txring_write(rp_TxRing *r, const char *s, size_t n, int connected) {
     size_t i;
     uint32_t head;
     if (!connected || s == NULL || n == 0) {
         if (n > 0)
-            r->dropped += (uint32_t)n;
+            txring_add_dropped(r, (uint32_t)n);
         return;
     }
     head = r->head;
@@ -144,7 +150,7 @@ void rp_txring_write(rp_TxRing *r, const char *s, size_t n, int connected) {
     for (i = 0; i < n; i++) {
         uint32_t next = (head + 1u) & (RP_TX_RING_SIZE - 1u);
         if (next == tail) {
-            r->dropped += (uint32_t)(n - i);
+            txring_add_dropped(r, (uint32_t)(n - i));
             break;
         }
         r->data[head] = (uint8_t)s[i];
@@ -159,7 +165,7 @@ size_t rp_txring_read(rp_TxRing *r, uint8_t *out, size_t max_len, int *out_had_d
     size_t count = 0;
 
     if (out_had_drop != NULL) {
-        uint32_t dropped = r->dropped;
+        uint32_t dropped = __atomic_load_n(&r->dropped, __ATOMIC_RELAXED);
         *out_had_drop = dropped != r->reported;
         if (tail != head) r->reported = dropped;
     }

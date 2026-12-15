@@ -138,7 +138,9 @@ static void core0_post_frame(uint8_t type, uint8_t seq, const uint8_t *payload, 
         memcpy(f.payload, payload, f.len);
     while (!rp_cmdq_push(&g_resp_queue, &f)) {
         if (!tud_mounted() || to_ms_since_boot(get_absolute_time()) - t0 > 200u) {
-            ++g_post_errors;
+            /* Single-producer (Core 0) counter read by Core 1 INFO snapshots. */
+            uint32_t cur = __atomic_load_n(&g_post_errors, __ATOMIC_RELAXED);
+            __atomic_store_n(&g_post_errors, cur + 1u, __ATOMIC_RELAXED);
             break;
         }
         tight_loop_contents();
@@ -216,6 +218,11 @@ static void usb_tx_step(void) {
     }
 }
 
+static inline int stop_feed_ok(uint32_t now, uint32_t started) {
+    /* Signed delta guards against any minor clock skew where started == now + 1. */
+    return (int32_t)(now - started) < (int32_t)RP_STOP_WDT_MS;
+}
+
 static void core1_entry(void) {
     static rp_RxParser rx;
     static rp_Frame frame;
@@ -227,15 +234,21 @@ static void core1_entry(void) {
     tusb_init();
     for (;;) {
         tud_task();
-        uint32_t now = platform_ms();
         int feed = 1;
         if (g_board_state == RP_STATE_STOPPING) {
-            feed = (uint32_t)(now - g_cleanup_started_ms) < RP_STOP_WDT_MS;
+            /* Read state -> acquire -> g_cleanup_started_ms -> now (paired with
+               Core 0 release fence in rp_runtime.inc) so now >= started holds. */
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            uint32_t started = g_cleanup_started_ms;
+            uint32_t now = platform_ms();
+            feed = stop_feed_ok(now, started);
         } else if (g_rp_stop_flag && g_run_pending) {
             uint32_t key = vm_enter();
             if (g_active_vm) sf_request_stop(g_active_vm);
+            uint32_t started = g_stop_requested_ms;
             vm_leave(key);
-            feed = (uint32_t)(now - g_stop_requested_ms) < RP_STOP_WDT_MS;
+            uint32_t now = platform_ms();
+            feed = stop_feed_ok(now, started);
         }
         if (feed) watchdog_update();
         if (tud_cdc_available()) {

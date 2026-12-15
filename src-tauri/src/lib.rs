@@ -642,7 +642,33 @@ fn run_with_transport<T: Transport>(
         ),
         "info",
     );
-    let slot = client.upload_sfc(&compiled.bytes, compiled.sfc_ver, true, Some(stop_flag))?;
+    let slot = match client.upload_sfc(&compiled.bytes, compiled.sfc_ver, true, Some(stop_flag)) {
+        Ok(s) => s,
+        Err(e) => {
+            if !client.last_upload_cleanup_warnings.is_empty() {
+                emit_out(
+                    app,
+                    format!(
+                        "[chaino] 이전 실행 정리 경고: {} — 종료 훅과 장치 출력을 확인하세요.\n",
+                        client.last_upload_cleanup_warnings.join("; ")
+                    ),
+                    "stderr",
+                );
+            }
+            return Err(e);
+        }
+    };
+    let pre_cleanup_warnings = std::mem::take(&mut client.last_upload_cleanup_warnings);
+    if !pre_cleanup_warnings.is_empty() {
+        emit_out(
+            app,
+            format!(
+                "[chaino] 이전 실행 정리 경고: {} — 종료 훅과 장치 출력을 확인하세요.\n",
+                pre_cleanup_warnings.join("; ")
+            ),
+            "stderr",
+        );
+    }
     let slot_name = if slot == 0 { "Slot A" } else { "Slot B" };
     emit_out(
         app,
@@ -652,46 +678,48 @@ fn run_with_transport<T: Transport>(
 
     // 5. RUN & Monitor until IDLE
     client.run_slot(slot as i8)?;
-    let outcome = client.monitor_until_idle(stop_flag, |ev| match ev {
-        MonitorEvent::Stdout { text, is_stderr } => {
-            emit_out(app, text, if is_stderr { "stderr" } else { "stdout" });
-        }
-        MonitorEvent::Error {
-            kind,
-            code,
-            message,
-        } => {
-            let line = if code == chaino::proto::ERR_CLEANUP {
-                format!(
-                    "[chaino {}] {} — 원격 슬레이브 출력이 유지되고 있을 수 있습니다.\n",
-                    kind, message
-                )
-            } else if code == chaino::proto::ERR_LOCAL_CLEANUP {
-                format!("[chaino {}] {} — 종료 훅과 장치 출력을 확인하세요.\n", kind, message)
-            } else {
-                format!("[chaino {}] {}\n", kind, message)
-            };
-            emit_out(app, line, "stderr");
-        }
-        MonitorEvent::Status {
-            state,
-            slot,
-            mem_used,
-            mem_peak,
-            message,
-        } => {
-            let _ = app.emit(
-                "chaino:board-status",
-                BoardStatusPayload {
-                    state,
-                    slot,
-                    mem_used,
-                    mem_peak,
-                    message,
-                },
-            );
-        }
-    });
+    let outcome = client
+        .monitor_until_idle(stop_flag, |ev| match ev {
+            MonitorEvent::Stdout { text, is_stderr } => {
+                emit_out(app, text, if is_stderr { "stderr" } else { "stdout" });
+            }
+            MonitorEvent::Error {
+                kind,
+                code,
+                message,
+            } => {
+                let line = if code == chaino::proto::ERR_CLEANUP {
+                    format!(
+                        "[chaino {}] {} — 원격 슬레이브 출력이 유지되고 있을 수 있습니다.\n",
+                        kind, message
+                    )
+                } else if code == chaino::proto::ERR_LOCAL_CLEANUP {
+                    format!("[chaino {}] {} — 종료 훅과 장치 출력을 확인하세요.\n", kind, message)
+                } else {
+                    format!("[chaino {}] {}\n", kind, message)
+                };
+                emit_out(app, line, "stderr");
+            }
+            MonitorEvent::Status {
+                state,
+                slot,
+                mem_used,
+                mem_peak,
+                message,
+            } => {
+                let _ = app.emit(
+                    "chaino:board-status",
+                    BoardStatusPayload {
+                        state,
+                        slot,
+                        mem_used,
+                        mem_peak,
+                        message,
+                    },
+                );
+            }
+        })
+        .merge_pre_warnings(pre_cleanup_warnings);
 
     Ok(outcome.exit_code)
 }

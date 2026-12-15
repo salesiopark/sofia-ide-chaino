@@ -407,8 +407,8 @@ static ch_OledObjData *oled_obj_create_common(sf_Call *c, ch_BoardData *b, uint8
         rp_put_u16(pl + 8, (uint16_t)p3);
         ch_Frame resp;
         char err[128];
-        if (chaino_master_rpc(b->addr, CH_OP_OLED_OBJ_NEW, g_vm_session_id,
-                              pl, 10u, &resp, 0u, err, sizeof(err)) != 0) {
+        if (remote_rpc(b->addr, CH_OP_OLED_OBJ_NEW,
+                       pl, 10u, &resp, 0u, err, sizeof(err)) != 0) {
             sf_unref(sf_state(c), self_ref);
             sf_error(c, "%s", err);
         }
@@ -473,8 +473,8 @@ static void ch_oled_init(sf_Call *c) {
     } else {
         ch_Frame resp;
         char err[128];
-        if (chaino_master_rpc(addr, CH_OP_OLED_OPEN, g_vm_session_id, NULL, 0u, &resp, 0u,
-                              err, sizeof(err)) != 0) {
+        if (remote_rpc(addr, CH_OP_OLED_OPEN, NULL, 0u, &resp, 0u,
+                       err, sizeof(err)) != 0) {
             b->state = RP_OBJ_CLOSED;
             b->oled_slot = CH_OLED_REG_NONE;
             sf_error(c, "%s", err);
@@ -499,8 +499,8 @@ static void ch_oled_close(sf_Call *c) {
             chaino_oled_close();
         } else {
             char err[64];
-            (void)chaino_master_rpc(b->addr, CH_OP_OLED_CLOSE, g_vm_session_id,
-                                    NULL, 0u, NULL, 0u, err, sizeof(err));
+            (void)remote_rpc(b->addr, CH_OP_OLED_CLOSE,
+                             NULL, 0u, NULL, 0u, err, sizeof(err));
             remote_dev_dec(b->addr);
         }
         bs->used = 0u;
@@ -752,8 +752,8 @@ static void ch_disp_remove(sf_Call *c) {
         uint8_t pl[4];
         rp_put_u32(pl, handle);
         char err[64];
-        (void)chaino_master_rpc(addr, CH_OP_OLED_OBJ_REMOVE, g_vm_session_id,
-                                pl, 4u, NULL, 0u, err, sizeof(err));
+        (void)remote_rpc(addr, CH_OP_OLED_OBJ_REMOVE,
+                         pl, 4u, NULL, 0u, err, sizeof(err));
     }
 }
 

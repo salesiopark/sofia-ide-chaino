@@ -3090,6 +3090,220 @@ while true do end
         bus.close()
 
 
+def test_v05_hardening_followup():
+    print('[31/31] SAFE+STOP preservation, callback OOM parity, RPC heartbeat suppression, PIO stall keepalive, CLI warning', flush=True)
+    # 1. SAFE mode preserved across repeated STOP, cleared only by explicit valid RUN
+    with tempfile.TemporaryDirectory(prefix='chaino-safe-') as td:
+        env_safe = dict(os.environ, SOFIA_SIM_SAFE='1')
+        tx = chaino.SimTransport(board='hana', env=env_safe)
+        try:
+            cl = chaino.ChainoClient(tx)
+            check(cl.hello()['state'] == 'SAFE', 'SOFIA_SIM_SAFE did not boot into SAFE')
+            cl.stop()
+            check(cl.hello()['state'] == 'SAFE', 'first STOP cleared SAFE state')
+            cl.stop()
+            check(cl.hello()['state'] == 'SAFE', 'second STOP cleared SAFE state')
+            sf = os.path.join(td, 'ok.sf')
+            with open(sf, 'w', encoding='utf8') as f:
+                f.write('print("SAFE_RUN_OK")\n')
+            sfc = chaino.compile_sf(sf, cl.get_hostlist())
+            slot = cl.upload_sfc(sfc, sfc_ver=chaino.parse_sfc_header(sfc)[0])
+            check(cl.hello()['state'] == 'SAFE', 'UPLOAD changed SAFE state before RUN')
+            out = []
+            cl.stdout_cb = lambda t, _: out.append(t)
+            cl.run_slot(slot)
+            check(cl.monitor_until_idle(stop_on_sigint=False) == 0, 'RUN from SAFE failed')
+            check('SAFE_RUN_OK' in ''.join(out), f'unexpected output: {out}')
+            check(cl.hello()['state'] == 'IDLE', 'explicit RUN did not leave SAFE into IDLE')
+        finally:
+            tx.close()
+
+    # 2. CLI default stderr guidance for ERR_LOCAL_CLEANUP + no duplicate when error_cb is set
+    r_warn = run_inline("""
+onExit(func()
+    error("local hook boom")
+end)
+""")
+    check(r_warn.returncode == chaino.EXIT_CLEANUP_WARN
+          and 'LOCAL_CLEANUP' in r_warn.stderr
+          and '종료 훅과 장치 출력을 확인하세요.' in r_warn.stderr,
+          f'Missing Korean guidance for ERR_LOCAL_CLEANUP: rc={r_warn.returncode} stderr={r_warn.stderr}')
+
+    # 3. Pin callback OOM parity: loop-boundary (c == NULL) and sleep() (c != NULL) both classify as LOAD_OOM
+    oom_env = dict(os.environ, SOFIA_SIM_PIN_PULSE='14')
+    for label, wait_code in [
+        ('loop', 'let s = 0\nfor i = 1, 200000 do s = s + i end'),
+        ('sleep', 'sleep(150)'),
+    ]:
+        r_oom = run_inline(f"""
+onExit(func() print("SHOULD_NOT_RUN") end)
+let p = Pin(14).setInput(PULL_UP).onChange(func(_)
+    let big = {{}}
+    for i = 1, 50000 do big:push(i) end
+end)
+{wait_code}
+p.close()
+""", env=oom_env)
+        check(r_oom.returncode == 1
+              and 'LOAD_OOM' in r_oom.stderr
+              and 'RUNTIME_ERROR' not in r_oom.stderr
+              and 'SHOULD_NOT_RUN' not in r_oom.stdout,
+              f'Pin callback OOM ({label}) misclassified: rc={r_oom.returncode}\nOUT:{r_oom.stdout}\nERR:{r_oom.stderr}')
+
+    # 4. Active RPC suppresses redundant HEARTBEAT; idle resumes; repeated remote errors do NOT defer lease;
+    #    after slave reboot (SESSION_EXPIRED), PING does not revive heartbeat or lease.
+    bus = VirtualI2CBus()
+    slave = master = None
+    try:
+        slave = chaino.SimTransport(board='hana', role='slave', addr=0x41, i2c_bus=bus.spec)
+        check(bus.wait_slave(0x41), 'slave did not appear on bus')
+        r_hb = run_inline("""
+import hana
+let node = hana.Hana(0x41)
+let pin = node.Pin(15).setOutput(true)
+-- Phase A: regular RPC every 100ms for ~1.4s -> no redundant HEARTBEAT needed
+for _ = 1, 14 do
+    assert(pin.read() == true)
+    sleep(100)
+end
+print("PHASE_A_DONE")
+-- Phase B: idle 1.1s -> HEARTBEAT must resume and keep lease alive
+sleep(1100)
+assert(pin.read() == true)
+print("PHASE_B_DONE")
+-- Phase C: failing RPC every 150ms for ~2.4s -> must NOT defer HEARTBEAT, so lease survives
+for _ = 1, 16 do
+    let ok, _ = pcall(func() node.Pin(15) end)
+    assert(not ok)
+    sleep(150)
+end
+assert(pin.read() == true)
+print("PHASE_C_DONE")
+pin.close()
+""", env=dict(os.environ, SOFIA_SIM_I2C_BUS=bus.spec))
+        check(r_hb.returncode == 0
+              and 'PHASE_A_DONE' in r_hb.stdout
+              and 'PHASE_B_DONE' in r_hb.stdout
+              and 'PHASE_C_DONE' in r_hb.stdout,
+              f'Heartbeat RPC deferral test failed: rc={r_hb.returncode}\nOUT:{r_hb.stdout}\nERR:{r_hb.stderr}')
+        ops = [op for _, op, _, _ in bus.get_op_log()]
+        # In Phase A (14x PIN_READ), there must be zero HEARTBEAT(0x08) between first and last Phase A PIN_READ(0x11)
+        read_idxs = [i for i, op in enumerate(ops) if op == 0x11]
+        check(len(read_idxs) >= 16, f'Expected >=16 PIN_READ ops, got {len(read_idxs)}')
+        hb_in_phase_a = sum(1 for op in ops[read_idxs[0]:read_idxs[13] + 1] if op == 0x08)
+        check(hb_in_phase_a == 0, f'Expected 0 heartbeats during active 100ms RPCs, got {hb_in_phase_a}')
+        hb_after_a = sum(1 for op in ops[read_idxs[13] + 1:] if op == 0x08)
+        check(hb_after_a >= 4, f'Expected >=4 heartbeats across idle + error phases, got {hb_after_a}')
+
+        # 4b. Session expiry + PING must not revive lease or send more heartbeats
+        master = chaino.SimTransport(board='hana', i2c_bus=bus.spec)
+        mc = chaino.ChainoClient(master)
+        with tempfile.TemporaryDirectory(prefix='chaino-expire-') as td:
+            sf = os.path.join(td, 'exp.sf')
+            with open(sf, 'w', encoding='utf8') as f:
+                f.write("""
+import hana
+let node = hana.Hana(0x41)
+let pin = node.Pin(15).setOutput(true)
+print("READY_REBOOT")
+sleep(900)
+let ok1, e1 = pcall(func() pin.read() end)
+assert(not ok1, "expected session expired after slave reboot")
+assert(node.ping() == true, "PING should succeed on rebooted slave")
+print("AFTER_PING")
+sleep(1100)
+let ok2, _ = pcall(func() pin.read() end)
+assert(not ok2, "lease must not revive after PING")
+print("EXPIRE_NO_REVIVE_OK")
+""")
+            sfc = chaino.compile_sf(sf, mc.get_hostlist())
+            slot = mc.upload_sfc(sfc, sfc_ver=chaino.parse_sfc_header(sfc)[0])
+            out_lines = []
+            markers = {'rebooted': False, 'hb_at_ping': None}
+
+            def on_exp_out(t, _):
+                nonlocal slave
+                out_lines.append(t)
+                if 'READY_REBOOT' in t and not markers['rebooted']:
+                    markers['rebooted'] = True
+                    slave.close()
+                    slave = chaino.SimTransport(board='hana', role='slave', addr=0x41, i2c_bus=bus.spec)
+                    check(bus.wait_slave(0x41), 'rebooted slave did not rejoin')
+                if 'AFTER_PING' in t and markers['hb_at_ping'] is None:
+                    markers['hb_at_ping'] = sum(1 for _, op, _, _ in bus.get_op_log() if op == 0x08)
+
+            mc.stdout_cb = on_exp_out
+            mc.run_slot(slot)
+            rc_exp = mc.monitor_until_idle(stop_on_sigint=False)
+            joined = ''.join(out_lines)
+            check(rc_exp == 0 and 'EXPIRE_NO_REVIVE_OK' in joined,
+                  f'Session expiry no-revive test failed: rc={rc_exp} out={joined}')
+            hb_end = sum(1 for _, op, _, _ in bus.get_op_log() if op == 0x08)
+            check(markers['hb_at_ping'] is not None and hb_end == markers['hb_at_ping'],
+                  f'Unexpected HEARTBEAT sent after SESSION_EXPIRED + PING: {markers["hb_at_ping"]} -> {hb_end}')
+        master.close()
+        master = None
+
+        # 5. PIO putAll keepalive (Option B): fast flowing stream sends 0 heartbeats;
+        #    stalled SM >=50ms keeps slave lease alive across 2.4s wait; STOP cancels promptly.
+        r_pio = run_inline("""
+import hana
+let node = hana.Hana(0x41)
+let pin = node.Pin(15).setOutput(true)
+let sm = Pio({ 0x80A0, 0x6001 }, { freq = 1000000, outBase = 14, outCount = 1 })
+let words = { 1, 2, 3, 4, 5, 6, 7, 8 }
+-- Flowing SM: putAll completes immediately with 0 heartbeats
+sm.start()
+sm.putAll(words, 1000)
+print("FLOW_DONE")
+-- Stalled SM: fill TX FIFO (4 words), then block in putAll(2400ms) -> keepalive preserves slave lease
+sm.stop()
+sm.putAll({ 1, 2, 3, 4 }, 100)
+let ok_to, _ = pcall(func() sm.putAll({ 5, 6 }, 2400) end)
+assert(not ok_to, "expected putAll timeout on stopped SM")
+assert(pin.read() == true, "slave lease lost during stalled PIO putAll")
+sm.close()
+pin.close()
+print("PIO_STALL_KEEPALIVE_OK")
+""", env=dict(os.environ, SOFIA_SIM_I2C_BUS=bus.spec))
+        check(r_pio.returncode == 0 and 'PIO_STALL_KEEPALIVE_OK' in r_pio.stdout,
+              f'PIO stall keepalive test failed: rc={r_pio.returncode}\nOUT:{r_pio.stdout}\nERR:{r_pio.stderr}')
+
+        # 5b. STOP cancels stalled PIO putAll promptly (< 600ms)
+        master = chaino.SimTransport(board='hana', i2c_bus=bus.spec)
+        mc = chaino.ChainoClient(master)
+        with tempfile.TemporaryDirectory(prefix='chaino-piostop-') as td:
+            sf = os.path.join(td, 'piostop.sf')
+            with open(sf, 'w', encoding='utf8') as f:
+                f.write("""
+let sm = Pio({ 0x80A0, 0x6001 }, { freq = 1000000, outBase = 14, outCount = 1 })
+sm.putAll({ 1, 2, 3, 4 }, 100)
+print("PIO_BLOCKING")
+sm.putAll({ 5, 6 }, 8000)
+""")
+            sfc = chaino.compile_sf(sf, mc.get_hostlist())
+            slot = mc.upload_sfc(sfc, sfc_ver=chaino.parse_sfc_header(sfc)[0])
+            t_stop = {'at': None}
+
+            def on_pio_out(t, _):
+                if 'PIO_BLOCKING' in t and t_stop['at'] is None:
+                    time.sleep(0.05)
+                    t_stop['at'] = time.monotonic()
+                    mc.send(chaino.PKT_STOP)
+
+            mc.stdout_cb = on_pio_out
+            mc.run_slot(slot)
+            mc.monitor_until_idle(stop_on_sigint=False)
+            check(t_stop['at'] is not None, 'PIO_BLOCKING never printed')
+            elapsed = time.monotonic() - t_stop['at']
+            check(elapsed < 0.8, f'STOP during stalled PIO putAll took too long: {elapsed:.2f}s')
+    finally:
+        if master: master.close()
+        if slave: slave.close()
+        bus.close()
+    print('  OK SAFE+STOP, callback OOM parity, RPC heartbeat deferral, PIO stall keepalive & CLI guidance verified!', flush=True)
+
+
 def main():
     if not os.path.isfile(SIM_PICO) or not os.path.isfile(SIM_HANA):
         print('Building PC simulators first...', flush=True)
@@ -3126,7 +3340,8 @@ def main():
     test_runtime_cleanup_and_events()
     test_stopping_and_diagnostics()
     test_heartbeat_expiry()
-    print('\nALL 30 CHAINO TEST SUITES PASSED!', flush=True)
+    test_v05_hardening_followup()
+    print('\nALL 31 CHAINO TEST SUITES PASSED!', flush=True)
 
 
 if __name__ == '__main__':

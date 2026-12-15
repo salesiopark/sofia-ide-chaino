@@ -319,6 +319,7 @@ pub struct ChainoClient<T: Transport> {
     seq: u8,
     rxbuf: Vec<u8>,
     pub cleanup_warnings: Vec<String>,
+    pub last_upload_cleanup_warnings: Vec<String>,
 }
 
 impl<T: Transport> ChainoClient<T> {
@@ -328,6 +329,7 @@ impl<T: Transport> ChainoClient<T> {
             seq: 1,
             rxbuf: Vec::with_capacity(1024),
             cleanup_warnings: Vec::new(),
+            last_upload_cleanup_warnings: Vec::new(),
         }
     }
 
@@ -589,6 +591,7 @@ impl<T: Transport> ChainoClient<T> {
         stop_flag: Option<&AtomicBool>,
     ) -> Result<u8, String> {
         self.cleanup_warnings.clear();
+        self.last_upload_cleanup_warnings.clear();
         let crc = crc32fast::hash(sfc_bytes);
         let flags: u16 = if autorun { SLOT_FLAG_AUTORUN } else { 0 };
         let mut begin_payload = Vec::with_capacity(12);
@@ -600,6 +603,10 @@ impl<T: Transport> ChainoClient<T> {
         let seq = self.send(PKT_UPLOAD_BEGIN, &begin_payload)?;
         let (ptype, _, p) =
             self.wait_for(&[PKT_ACK, PKT_NACK], Some(seq), Duration::from_secs(5))?;
+        if !self.cleanup_warnings.is_empty() {
+            self.last_upload_cleanup_warnings
+                .extend(self.cleanup_warnings.drain(..));
+        }
         if ptype == PKT_NACK {
             let msg = if p.len() > 2 {
                 String::from_utf8_lossy(&p[2..]).into_owned()
@@ -612,7 +619,9 @@ impl<T: Transport> ChainoClient<T> {
         let mut off = 0usize;
         while off < sfc_bytes.len() {
             if stop_flag.map_or(false, |f| f.load(Ordering::Relaxed)) {
-                let _ = self.stop();
+                if let Ok(w) = self.stop() {
+                    self.last_upload_cleanup_warnings.extend(w);
+                }
                 return Err("업로드가 사용자에 의해 중단되었습니다.".into());
             }
             let end = (off + CHUNK_DATA_MAX).min(sfc_bytes.len());
@@ -623,6 +632,10 @@ impl<T: Transport> ChainoClient<T> {
             let seq = self.send(PKT_UPLOAD_CHUNK, &chunk_payload)?;
             let (ptype, _, p) =
                 self.wait_for(&[PKT_ACK, PKT_NACK], Some(seq), Duration::from_secs(5))?;
+            if !self.cleanup_warnings.is_empty() {
+                self.last_upload_cleanup_warnings
+                    .extend(self.cleanup_warnings.drain(..));
+            }
             if ptype == PKT_NACK {
                 let msg = if p.len() > 2 {
                     String::from_utf8_lossy(&p[2..]).into_owned()
@@ -635,13 +648,19 @@ impl<T: Transport> ChainoClient<T> {
         }
 
         if stop_flag.map_or(false, |f| f.load(Ordering::Relaxed)) {
-            let _ = self.stop();
+            if let Ok(w) = self.stop() {
+                self.last_upload_cleanup_warnings.extend(w);
+            }
             return Err("업로드가 사용자에 의해 중단되었습니다.".into());
         }
 
         let seq = self.send(PKT_UPLOAD_COMMIT, &[])?;
         let (ptype, _, p) =
             self.wait_for(&[PKT_ACK, PKT_NACK], Some(seq), Duration::from_secs(5))?;
+        if !self.cleanup_warnings.is_empty() {
+            self.last_upload_cleanup_warnings
+                .extend(self.cleanup_warnings.drain(..));
+        }
         if ptype == PKT_NACK {
             let msg = if p.len() > 2 {
                 String::from_utf8_lossy(&p[2..]).into_owned()
@@ -798,6 +817,19 @@ impl<T: Transport> ChainoClient<T> {
     }
 }
 
+impl MonitorOutcome {
+    pub fn merge_pre_warnings(mut self, mut pre_warnings: Vec<String>) -> Self {
+        if !pre_warnings.is_empty() {
+            pre_warnings.extend(self.cleanup_warnings);
+            self.cleanup_warnings = pre_warnings;
+            if self.exit_code == 0 {
+                self.exit_code = 3;
+            }
+        }
+        self
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -876,5 +908,80 @@ mod tests {
         assert!(validate_chain_addrs(0, 0x78).is_err());
         assert_eq!(parse_i2c_addr("0x41").unwrap(), 0x41);
         assert_eq!(parse_i2c_addr("65").unwrap(), 65);
+    }
+
+    struct MockTransport {
+        rx: std::collections::VecDeque<u8>,
+        tx_frames: Vec<(u8, u8, Vec<u8>)>,
+        on_tx: Box<dyn FnMut(u8, u8, &[u8], &mut std::collections::VecDeque<u8>) + Send>,
+    }
+
+    impl MockTransport {
+        fn new<F>(on_tx: F) -> Self
+        where
+            F: FnMut(u8, u8, &[u8], &mut std::collections::VecDeque<u8>) + Send + 'static,
+        {
+            Self {
+                rx: std::collections::VecDeque::new(),
+                tx_frames: Vec::new(),
+                on_tx: Box::new(on_tx),
+            }
+        }
+    }
+
+    impl Transport for MockTransport {
+        fn write_all(&mut self, data: &[u8]) -> Result<(), String> {
+            let body = data.strip_suffix(&[0]).unwrap_or(data);
+            let (ptype, seq, payload) = decode_frame(body)?;
+            self.tx_frames.push((ptype, seq, payload.clone()));
+            (self.on_tx)(ptype, seq, &payload, &mut self.rx);
+            Ok(())
+        }
+
+        fn read_some(&mut self, max_bytes: usize) -> Result<Vec<u8>, String> {
+            let n = max_bytes.min(self.rx.len());
+            Ok(self.rx.drain(..n).collect())
+        }
+    }
+
+    #[test]
+    fn upload_cleanup_warnings_survive_clean_rerun() {
+        let tx = MockTransport::new(|ptype, seq, _payload, rx| match ptype {
+            PKT_UPLOAD_BEGIN => {
+                let mut err_p = vec![ERR_LOCAL_CLEANUP];
+                err_p.extend_from_slice(b"onExit failed=1");
+                rx.extend(encode_frame(PKT_ERROR, 0, &err_p));
+                rx.extend(encode_frame(PKT_ACK, seq, &[PKT_UPLOAD_BEGIN, 0]));
+            }
+            PKT_UPLOAD_CHUNK => {
+                rx.extend(encode_frame(PKT_ACK, seq, &[PKT_UPLOAD_CHUNK, 0]));
+            }
+            PKT_UPLOAD_COMMIT => {
+                rx.extend(encode_frame(PKT_ACK, seq, &[PKT_UPLOAD_COMMIT, 1]));
+            }
+            PKT_RUN => {
+                rx.extend(encode_frame(PKT_ACK, seq, &[PKT_RUN, 1]));
+                let mut st = vec![0u8, 1]; // IDLE, slot 1
+                st.extend_from_slice(&128u32.to_le_bytes());
+                st.extend_from_slice(&256u32.to_le_bytes());
+                st.extend_from_slice(b"finished");
+                rx.extend(encode_frame(PKT_STATUS, 0, &st));
+            }
+            _ => {}
+        });
+
+        let mut client = ChainoClient::new(tx);
+        let slot = client.upload_sfc(b"dummy-sfc", 4, true, None).unwrap();
+        assert_eq!(slot, 1);
+        assert_eq!(client.last_upload_cleanup_warnings, vec!["onExit failed=1"]);
+
+        let pre = std::mem::take(&mut client.last_upload_cleanup_warnings);
+        client.run_slot(slot as i8).unwrap();
+        let stop_flag = AtomicBool::new(false);
+        let outcome = client
+            .monitor_until_idle(&stop_flag, |_| {})
+            .merge_pre_warnings(pre);
+        assert_eq!(outcome.exit_code, 3);
+        assert_eq!(outcome.cleanup_warnings, vec!["onExit failed=1"]);
     }
 }

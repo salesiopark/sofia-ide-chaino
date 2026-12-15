@@ -421,7 +421,7 @@ Pio(program, config)
 | `setFreq(hz)` | `hz`: 양수 | 없음 | 상태머신 클럭 주파수 변경. |
 | `getFreq()` | 없음 | 숫자 | 실제 분주 적용된 클럭 주파수(Hz) 반환. |
 | `put(word [, timeoutMs])` | `word`: `0..4294967295`<br>`timeoutMs`: `0..10,000` (기본 `250`) | 없음 | TX FIFO에 32비트 워드 1개를 푸시합니다 (`fifoJoin == 'rx'`이면 오류). |
-| `putAll(words [, timeoutMs])` | `words`: uint32 리스트 (최대 `512`개)<br>`timeoutMs`: `0..10,000` (기본 `250`) | 없음 | 32비트 워드 리스트를 C 루프로 고속 일괄 푸시합니다. |
+| `putAll(words [, timeoutMs])` | `words`: uint32 리스트 (최대 `512`개)<br>`timeoutMs`: `0..10,000` (기본 `250`) | 없음 | 32비트 워드 리스트를 C 루프로 고속 일괄 푸시합니다. 타이밍이 중요한 스트림(WS2812 등)은 `put()` 루프 대신 `putAll()`을 사용하세요(느린 장시간 전송에서 원격 슬레이브 세션 유지를 원하면 작은 청크로 나누어 호출). |
 | `get([timeoutMs])` | `timeoutMs`: `0..10,000` (기본 `0`) | 숫자 또는 `nil` | RX FIFO에서 32비트 워드 1개를 꺼냅니다. 타임아웃 시 `nil` (`fifoJoin == 'tx'`이면 오류). |
 | `waitTxEmpty([timeoutMs])` | `timeoutMs`: `0..10,000` (기본 `250`) | 없음 | TX FIFO가 완전히 빌 때까지 대기합니다. |
 | `txLevel()` | 없음 | 숫자 | 현재 TX FIFO에 쌓인 워드 수 (`0..8`). |

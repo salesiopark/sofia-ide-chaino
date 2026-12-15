@@ -1041,6 +1041,11 @@ class Rp2040Client:
                     f'케이블 연결을 확인하거나 슬레이브를 리셋해 주세요.',
                     file=sys.stderr, flush=True,
                 )
+            elif err_code == ERR_LOCAL_CLEANUP:
+                print(
+                    f'[chaino {kind}] {msg} — 종료 훅과 장치 출력을 확인하세요.',
+                    file=sys.stderr, flush=True,
+                )
             else:
                 print(f'[chaino {kind}] {msg}', file=sys.stderr, flush=True)
         elif pkt_type == PKT_STATUS and len(payload) >= 10:

@@ -1351,11 +1351,16 @@ int rp_hal_pio_set_freq(int sm, double req_hz, double *out_actual_hz) {
 int rp_hal_pio_put(int sm, uint32_t word, uint32_t timeout_ms) {
     if (sm < 0 || sm >= (int)RP_PIO_MAX_SLOTS || !g_sim_pio_sms[sm].claimed) return -1;
     SimPioSm *s = &g_sim_pio_sms[sm];
-    uint64_t deadline = rp_hal_millis() + (uint64_t)timeout_ms;
+    uint64_t deadline = rp_hal_micros() + (uint64_t)timeout_ms * 1000u;
+    uint64_t wait0 = 0;
     while (s->tx_cnt >= s->tx_cap) {
         if (rp_hal_stop_requested()) return -2;
-        if (timeout_ms >= 500u) rp_host_keepalive();
-        if (rp_hal_millis() >= deadline) return -1;
+        uint64_t now = rp_hal_micros();
+        if (now >= deadline) return -1;
+        if (!wait0) wait0 = now;
+        else if (timeout_ms >= 500u && now - wait0 >= 50000u) {
+            rp_host_keepalive_one();
+        }
         rp_hal_sleep_ms_step(1u);
     }
     s->tx_fifo[s->tx_head] = word;
@@ -1366,9 +1371,26 @@ int rp_hal_pio_put(int sm, uint32_t word, uint32_t timeout_ms) {
 }
 
 int rp_hal_pio_put_all(int sm, const uint32_t *words, size_t count, uint32_t timeout_ms) {
+    if (sm < 0 || sm >= (int)RP_PIO_MAX_SLOTS || !g_sim_pio_sms[sm].claimed || (!words && count > 0))
+        return -1;
+    SimPioSm *s = &g_sim_pio_sms[sm];
+    uint64_t deadline = rp_hal_micros() + (uint64_t)timeout_ms * 1000u;
     for (size_t i = 0; i < count; i++) {
-        int rc = rp_hal_pio_put(sm, words[i], timeout_ms);
-        if (rc != 0) return rc;
+        uint64_t wait0 = 0; /* reset per word: matches rp_hal_pico.c single-deadline + >=50ms stall rule */
+        while (s->tx_cnt >= s->tx_cap) {
+            if (rp_hal_stop_requested()) return -2;
+            uint64_t now = rp_hal_micros();
+            if (now >= deadline) return -1;
+            if (!wait0) wait0 = now;
+            else if (timeout_ms >= 500u && now - wait0 >= 50000u) {
+                rp_host_keepalive_one();
+            }
+            rp_hal_sleep_ms_step(1u);
+        }
+        s->tx_fifo[s->tx_head] = words[i];
+        s->tx_head = (uint8_t)((s->tx_head + 1u) & 7u);
+        s->tx_cnt++;
+        sim_pio_drain_tx(s, sm);
     }
     return 0;
 }
@@ -1376,11 +1398,16 @@ int rp_hal_pio_put_all(int sm, const uint32_t *words, size_t count, uint32_t tim
 int rp_hal_pio_get(int sm, uint32_t *out_word, uint32_t timeout_ms) {
     if (sm < 0 || sm >= (int)RP_PIO_MAX_SLOTS || !g_sim_pio_sms[sm].claimed || !out_word) return -1;
     SimPioSm *s = &g_sim_pio_sms[sm];
-    uint64_t deadline = rp_hal_millis() + (uint64_t)timeout_ms;
+    uint64_t deadline = rp_hal_micros() + (uint64_t)timeout_ms * 1000u;
+    uint64_t wait0 = 0;
     while (s->rx_cnt == 0u) {
         if (rp_hal_stop_requested()) return -2;
-        if (timeout_ms >= 500u) rp_host_keepalive();
-        if (rp_hal_millis() >= deadline) return -1;
+        uint64_t now = rp_hal_micros();
+        if (now >= deadline) return -1;
+        if (!wait0) wait0 = now;
+        else if (timeout_ms >= 500u && now - wait0 >= 50000u) {
+            rp_host_keepalive_one();
+        }
         rp_hal_sleep_ms_step(1u);
     }
     *out_word = s->rx_fifo[s->rx_tail];
@@ -1392,11 +1419,11 @@ int rp_hal_pio_get(int sm, uint32_t *out_word, uint32_t timeout_ms) {
 int rp_hal_pio_wait_tx_empty(int sm, uint32_t timeout_ms) {
     if (sm < 0 || sm >= (int)RP_PIO_MAX_SLOTS || !g_sim_pio_sms[sm].claimed) return -1;
     SimPioSm *s = &g_sim_pio_sms[sm];
-    uint64_t deadline = rp_hal_millis() + (uint64_t)timeout_ms;
+    uint64_t deadline = rp_hal_micros() + (uint64_t)timeout_ms * 1000u;
     while (s->tx_cnt > 0u) {
         if (rp_hal_stop_requested()) return -2;
-        if (timeout_ms >= 500u) rp_host_keepalive();
-        if (rp_hal_millis() >= deadline) return -1;
+        if (timeout_ms >= 500u) rp_host_keepalive_one();
+        if (rp_hal_micros() >= deadline) return -1;
         rp_hal_sleep_ms_step(1u);
     }
     return 0;
@@ -1522,7 +1549,10 @@ static void vm_write_cb(void *ud, const char *s, size_t n) {
 static void core0_post_frame(uint8_t type, uint8_t seq, const uint8_t *data, uint16_t len) {
     rp_Frame frame = { .type = type, .seq = seq, .len = len };
     memcpy(frame.payload, data, len);
-    if (!rp_cmdq_push(&g_resp_queue, &frame)) ++g_post_errors;
+    if (!rp_cmdq_push(&g_resp_queue, &frame)) {
+        uint32_t cur = __atomic_load_n(&g_post_errors, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_post_errors, cur + 1u, __ATOMIC_RELAXED);
+    }
     flush_stdout_ring();
 }
 #include "rp_runtime.inc"
@@ -1581,6 +1611,9 @@ int main(int argc, char **argv) {
         chaino_oled_boot_init(g_chain_addr, 1);
         chaino_slave_init(g_chain_addr, RP_FW_VERSION);
     } else {
+        const char *sim_safe = getenv("SOFIA_SIM_SAFE");
+        if (sim_safe && sim_safe[0] && strcmp(sim_safe, "0") != 0)
+            g_board_state = RP_STATE_SAFE;
         chaino_oled_boot_init(g_chain_addr, 0);
         chaino_master_init(CH_I2C_DEFAULT_HZ);
         chaino_master_cleanup_all_slaves();
